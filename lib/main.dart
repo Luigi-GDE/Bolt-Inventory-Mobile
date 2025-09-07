@@ -1,7 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:camera/camera.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'config/supabase_config.dart';
+import 'pages/inventory_page.dart';
 
-void main() {
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  try {
+    await SupabaseConfig.initialize();
+    debugPrint('✅ Supabase initialized successfully');
+  } catch (e) {
+    debugPrint('❌ Initialization error: $e');
+  }
   runApp(const MyApp());
 }
 
@@ -51,6 +63,7 @@ class _SplashScreenState extends State<SplashScreen> {
   void initState() {
     super.initState();
     Future.delayed(const Duration(seconds: 2), () {
+      if (!mounted) return;
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(builder: (_) => const LoginScreen()),
       );
@@ -192,7 +205,7 @@ class _MyHomePageState extends State<MyHomePage> {
 
   final List<Widget> _pages = const [
     ItemEditingScreen(),
-    InventoryScreen(),
+    InventoryPage(),
     QRScannerScreen(),
     NotificationsScreen(),
     SettingsScreen(),
@@ -290,12 +303,11 @@ class _MyHomePageState extends State<MyHomePage> {
 
 // Add this class to remove overscroll glow and bounce/stretch
 class _NoOverscrollGlowBehavior extends ScrollBehavior {
-  // Remove @override here, as buildViewportChrome is deprecated
   Widget buildViewportChrome(BuildContext context, Widget child, AxisDirection axisDirection) {
     return child;
   }
 
-  // Do NOT use @override here
+  @override
   ScrollPhysics getScrollPhysics(BuildContext context) {
     return const ClampingScrollPhysics(); // Prevents stretch/bounce
   }
@@ -372,157 +384,193 @@ class _InvoiceItem extends StatelessWidget {
   }
 }
 
-class InventoryScreen extends StatelessWidget {
-  const InventoryScreen({super.key});
+class QRScannerScreen extends StatefulWidget {
+  const QRScannerScreen({super.key});
+  
+  @override
+  State<QRScannerScreen> createState() => _QRScannerScreenState();
+}
+
+class _QRScannerScreenState extends State<QRScannerScreen> {
+  CameraController? _cameraController;
+  bool _isCameraInitialized = false;
+  bool _isCameraActive = false;
+
+  @override
+  void dispose() {
+    _cameraController?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _initializeCamera() async {
+    // Request camera permission
+    final status = await Permission.camera.request();
+    if (status != PermissionStatus.granted) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Camera permission is required')),
+        );
+      }
+      return;
+    }
+
+    try {
+      // Get available cameras
+      final cameras = await availableCameras();
+      if (cameras.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('No cameras found')),
+          );
+        }
+        return;
+      }
+
+      // Initialize camera controller
+      _cameraController = CameraController(
+        cameras.first,
+        ResolutionPreset.medium,
+        enableAudio: false,
+      );
+
+      await _cameraController!.initialize();
+      
+      if (mounted) {
+        setState(() {
+          _isCameraInitialized = true;
+          _isCameraActive = true;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to initialize camera: $e')),
+        );
+      }
+    }
+  }
+
+  void _stopCamera() {
+    _cameraController?.dispose();
+    _cameraController = null;
+    setState(() {
+      _isCameraInitialized = false;
+      _isCameraActive = false;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    final items = [
-      {"name": "Wood", "id": "INV-001", "amount": 120},
-      {"name": "Brick", "id": "INV-002", "amount": 80},
-      {"name": "Metal", "id": "INV-003", "amount": 45},
-      {"name": "Grass", "id": "INV-004", "amount": 200},
-      {"name": "Sand", "id": "INV-005", "amount": 60},
-      {"name": "Concrete", "id": "INV-006", "amount": 30},
-    ];
-
-    return CustomScrollView(
-      slivers: [
-        SliverPersistentHeader(
-          pinned: true,
-          delegate: _SearchBarHeaderDelegate(),
-        ),
-        SliverPadding(
-          padding: const EdgeInsets.all(24),
-          sliver: SliverList(
-            delegate: SliverChildListDelegate([
-              Text("Inventory", style: Theme.of(context).textTheme.titleLarge),
-              const SizedBox(height: 16),
-              ...items.map((item) {
-                if (item["name"] == "Wood") {
-                  return GestureDetector(
-                    onTap: () {
-                      showDialog(
-                        context: context,
-                        builder: (context) => _WoodDetailsDialog(item: item),
-                      );
-                    },
-                    child: Card(
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                      elevation: 2,
-                      margin: const EdgeInsets.only(bottom: 16),
-                      child: Padding(
-                        padding: const EdgeInsets.all(20),
+    return Scaffold(
+      backgroundColor: Colors.white,
+      body: Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            // Camera preview box
+            Container(
+              width: 320,
+              height: 320,
+              decoration: BoxDecoration(
+                border: Border.all(color: Theme.of(context).colorScheme.primary, width: 3),
+                color: Colors.grey[100],
+                borderRadius: BorderRadius.circular(20),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.1),
+                    blurRadius: 10,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(17),
+                child: _isCameraInitialized && _cameraController != null
+                    ? CameraPreview(_cameraController!)
+                    : Center(
                         child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Text(item["name"] as String, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-                            const SizedBox(height: 4),
-                            Text("Item #: ${item["id"] as String}", style: const TextStyle(color: Colors.black54)),
-                            const SizedBox(height: 12),
-                            Row(
-                              children: [
-                                const Icon(Icons.inventory, color: Color(0xFF4DB6AC)),
-                                const SizedBox(width: 8),
-                                Text("Available: ${item["amount"]}", style: const TextStyle(fontSize: 16)),
-                              ],
+                            Icon(
+                              Icons.qr_code_scanner,
+                              size: 80,
+                              color: Colors.grey.shade400,
+                            ),
+                            const SizedBox(height: 16),
+                            Text(
+                              _isCameraActive ? "Initializing camera..." : "QR & Barcode Scanner",
+                              textAlign: TextAlign.center,
+                              style: GoogleFonts.roboto(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.grey.shade600,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              "Tap the camera button to start scanning",
+                              textAlign: TextAlign.center,
+                              style: GoogleFonts.roboto(
+                                fontSize: 14,
+                                color: Colors.grey.shade500,
+                              ),
                             ),
                           ],
                         ),
                       ),
-                    ),
-                  );
-                } else {
-                  return Card(
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                    elevation: 2,
-                    margin: const EdgeInsets.only(bottom: 16),
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(item["name"] as String, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-                          const SizedBox(height: 4),
-                          Text("Item #: ${item["id"] as String}", style: const TextStyle(color: Colors.black54)),
-                          const SizedBox(height: 12),
-                          Row(
-                            children: [
-                              const Icon(Icons.inventory, color: Color(0xFF4DB6AC)),
-                              const SizedBox(width: 8),
-                              Text("Available: ${item["amount"]}", style: const TextStyle(fontSize: 16)),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                }
-              }),
-            ]),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _WoodDetailsDialog extends StatelessWidget {
-  final Map<String, Object> item;
-  const _WoodDetailsDialog({required this.item});
-
-  @override
-  Widget build(BuildContext context) {
-    return Dialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              item["name"] as String,
-              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+              ),
             ),
-            const SizedBox(height: 8),
-            Text("Item #: ${item["id"] as String}", style: const TextStyle(color: Colors.black54)),
-            const SizedBox(height: 8),
-            Text("Available: ${item["amount"]}", style: const TextStyle(fontSize: 16)),
+            
+            const SizedBox(height: 32),
+            
+            // Camera control button
+            Container(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: LinearGradient(
+                  colors: [
+                    Theme.of(context).colorScheme.primary,
+                    Theme.of(context).colorScheme.primary.withValues(alpha: 0.8),
+                  ],
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.3),
+                    blurRadius: 12,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: _isCameraActive ? _stopCamera : _initializeCamera,
+                  borderRadius: BorderRadius.circular(35),
+                  child: Container(
+                    width: 70,
+                    height: 70,
+                    decoration: const BoxDecoration(
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      _isCameraActive ? Icons.camera_alt_outlined : Icons.camera_alt,
+                      size: 32,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            
             const SizedBox(height: 16),
-            const Text("Description: High quality wood, suitable for construction and carpentry."),
-            const SizedBox(height: 24),
-            Row(
-              children: [
-                Expanded(
-                  child: ElevatedButton.icon(
-                    onPressed: () {
-                      // Add shipment logic here
-                      Navigator.of(context).pop();
-                    },
-                    icon: const Icon(Icons.add_box),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Theme.of(context).colorScheme.primary,
-                      foregroundColor: Colors.white,
-                    ),
-                    label: const Text("Create Shipment"),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: ElevatedButton.icon(
-                    onPressed: () {
-                      // Add dispatch logic here
-                      Navigator.of(context).pop();
-                    },
-                    icon: const Icon(Icons.local_shipping),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Theme.of(context).colorScheme.primary,
-                      foregroundColor: Colors.white,
-                    ),
-                    label: const Text("Create Dispatch"),
-                  ),
-                ),
-              ],
+            
+            Text(
+              _isCameraActive ? "Tap to stop camera" : "Tap to start camera",
+              style: GoogleFonts.roboto(
+                fontSize: 14,
+                color: Colors.grey.shade600,
+                fontWeight: FontWeight.w500,
+              ),
             ),
           ],
         ),
@@ -530,32 +578,6 @@ class _WoodDetailsDialog extends StatelessWidget {
     );
   }
 }
-
-class QRScannerScreen extends StatelessWidget {
-  const QRScannerScreen({super.key});
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Container(
-        width: 220,
-        height: 220,
-        decoration: BoxDecoration(
-          border: Border.all(color: Colors.black, width: 3),
-          color: Colors.grey[200],
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: const Center(
-          child: Text(
-            "Camera QR Scan Box\n(placeholder)",
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 16, color: Colors.black54),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class NotificationsScreen extends StatelessWidget {
   const NotificationsScreen({super.key});
   @override
@@ -814,179 +836,13 @@ class ItemEditingScreen extends StatelessWidget {
   const ItemEditingScreen({super.key});
   @override
   Widget build(BuildContext context) {
-    final shipments = [
-      {
-        "type": "Incoming",
-        "item": "Wood Plank",
-        "date": "2025-08-09",
-        "quantity": 50,
-        "status": "Arrived",
-      },
-      {
-        "type": "Outgoing",
-        "item": "Brick",
-        "date": "2025-08-08",
-        "quantity": 30,
-        "status": "Dispatched",
-      },
-      {
-        "type": "Incoming",
-        "item": "Metal Sheet",
-        "date": "2025-08-07",
-        "quantity": 20,
-        "status": "Pending",
-      },
-      {
-        "type": "Outgoing",
-        "item": "Grass Roll",
-        "date": "2025-08-06",
-        "quantity": 10,
-        "status": "Dispatched",
-      },
-      {
-        "type": "Incoming",
-        "item": "Sand Bag",
-        "date": "2025-08-05",
-        "quantity": 40,
-        "status": "Arrived",
-      },
-      {
-        "type": "Outgoing",
-        "item": "Concrete Block",
-        "date": "2025-08-04",
-        "quantity": 15,
-        "status": "Pending",
-      },
-    ];
-
-    return Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text("Shipments",
-              style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: () {},
-                  icon: const Icon(Icons.add_box),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Theme.of(context).colorScheme.primary, // Changed to teal
-                    foregroundColor: Colors.white,
-                  ),
-                  label: const Text("Add Shipment"),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: () {},
-                  icon: const Icon(Icons.local_shipping),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Theme.of(context).colorScheme.primary, // Changed to teal
-                    foregroundColor: Colors.white,
-                  ),
-                  label: const Text("New Dispatch"),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Expanded(
-            child: ListView(
-              children: shipments.map((shipment) => _ShipmentCard(
-                type: shipment["type"] as String,
-                item: shipment["item"] as String,
-                date: shipment["date"] as String,
-                quantity: shipment["quantity"] as int,
-                status: shipment["status"] as String,
-              )).toList(),
-            ),
-          )
-        ],
+    return Center(
+      child: Text(
+        "No shipments. Connect to backend or add shipments.",
+        style: TextStyle(color: Colors.black54),
       ),
     );
   }
 }
 
-class _ShipmentCard extends StatelessWidget {
-  final String type;
-  final String item;
-  final String date;
-  final int quantity;
-  final String status;
-  const _ShipmentCard({
-    required this.type,
-    required this.item,
-    required this.date,
-    required this.quantity,
-    required this.status,
-  });
-  @override
-  Widget build(BuildContext context) {
-    final isIncoming = type == "Incoming";
-    return Card(
-      margin: const EdgeInsets.symmetric(vertical: 8),
-      child: ListTile(
-        leading: Icon(
-          isIncoming ? Icons.call_received : Icons.call_made,
-          color: isIncoming
-              ? Theme.of(context).colorScheme.primary
-              : Theme.of(context).colorScheme.secondary,
-        ),
-        title: Text("$type: $item"),
-        subtitle: Text("Date: $date\nStatus: $status"),
-        trailing: Text("Qty: $quantity"),
-        isThreeLine: true,
-      ),
-    );
-  }
-}
 
-class _SearchBarHeaderDelegate extends SliverPersistentHeaderDelegate {
-  @override
-  double get minExtent => 80;
-  @override
-  double get maxExtent => 80;
-
-  @override
-  Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) {
-    return Container(
-      color: Colors.white,
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-      alignment: Alignment.center,
-      child: Row(
-        children: [
-          Expanded(
-            child: TextField(
-              decoration: InputDecoration(
-                hintText: "Search inventory...",
-                prefixIcon: const Icon(Icons.search),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(color: Colors.grey.shade300),
-                ),
-                filled: true,
-                fillColor: Colors.grey[100],
-                contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 8),
-              ),
-            ),
-          ),
-          const SizedBox(width: 12),
-          IconButton(
-            icon: const Icon(Icons.filter_list, color: Color(0xFF4DB6AC)),
-            onPressed: () {
-              // Add filter logic here
-            },
-          ),
-        ],
-      ),
-    );
-  }
-
-  @override
-  bool shouldRebuild(covariant SliverPersistentHeaderDelegate oldDelegate) => false;
-}
