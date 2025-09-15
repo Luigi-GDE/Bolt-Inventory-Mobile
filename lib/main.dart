@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:camera/camera.dart';
-import 'package:permission_handler/permission_handler.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 import 'config/supabase_config.dart';
 import 'pages/inventory_page.dart';
 
@@ -10,9 +9,8 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   try {
     await SupabaseConfig.initialize();
-    debugPrint('✅ Supabase initialized successfully');
   } catch (e) {
-    debugPrint('❌ Initialization error: $e');
+    // Initialization error handling
   }
   runApp(const MyApp());
 }
@@ -222,41 +220,7 @@ class _MyHomePageState extends State<MyHomePage> {
     return Scaffold(
       appBar: AppBar(
         backgroundColor: Theme.of(context).colorScheme.primary,
-        toolbarHeight: 50,
-        title: Stack(
-          alignment: Alignment.center,
-          children: [
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Container(
-                width: 36,
-                height: 36,
-                decoration: const BoxDecoration(
-                  color: Colors.white,
-                  shape: BoxShape.circle,
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(2),
-                  child: Image.asset(
-                    'assets/Logo.png',
-                    fit: BoxFit.contain,
-                  ),
-                ),
-              ),
-            ),
-            Center(
-              child: Text(
-                "Bolt Inventory",
-                style: GoogleFonts.oswald(
-                  color: Theme.of(context).colorScheme.onPrimary,
-                  fontSize: 22,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
-          ],
-        ),
-        centerTitle: true,
+        toolbarHeight: 8,
       ),
       body: ScrollConfiguration(
         behavior: _NoOverscrollGlowBehavior(),
@@ -276,7 +240,7 @@ class _MyHomePageState extends State<MyHomePage> {
           items: const [
             BottomNavigationBarItem(
               icon: Icon(Icons.local_shipping),
-              label: 'Shipments', // <-- Changed from 'Edit Items' to 'Shipments'
+              label: 'Shipments',
             ),
             BottomNavigationBarItem(
               icon: Icon(Icons.inventory),
@@ -391,72 +355,116 @@ class QRScannerScreen extends StatefulWidget {
   State<QRScannerScreen> createState() => _QRScannerScreenState();
 }
 
-class _QRScannerScreenState extends State<QRScannerScreen> {
-  CameraController? _cameraController;
-  bool _isCameraInitialized = false;
-  bool _isCameraActive = false;
+class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProviderStateMixin {
+  MobileScannerController? _scannerController;
+  bool _isScannerActive = false;
+  String? _scannedCode;
+  bool _isProcessing = false;
+  late AnimationController _animationController;
+
+  @override
+  void initState() {
+    super.initState();
+    _animationController = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 2),
+    );
+  }
 
   @override
   void dispose() {
-    _cameraController?.dispose();
+    _scannerController?.dispose();
+    _animationController.dispose();
     super.dispose();
   }
 
-  Future<void> _initializeCamera() async {
-    // Request camera permission
-    final status = await Permission.camera.request();
-    if (status != PermissionStatus.granted) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Camera permission is required')),
-        );
-      }
-      return;
-    }
-
+  Future<void> _startScanner() async {
     try {
-      // Get available cameras
-      final cameras = await availableCameras();
-      if (cameras.isEmpty) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('No cameras found')),
-          );
-        }
-        return;
-      }
-
-      // Initialize camera controller
-      _cameraController = CameraController(
-        cameras.first,
-        ResolutionPreset.medium,
-        enableAudio: false,
+      _scannerController = MobileScannerController(
+        detectionSpeed: DetectionSpeed.normal,
+        facing: CameraFacing.back,
+        torchEnabled: false,
+        returnImage: false,
       );
-
-      await _cameraController!.initialize();
       
       if (mounted) {
         setState(() {
-          _isCameraInitialized = true;
-          _isCameraActive = true;
+          _isScannerActive = true;
+          _scannedCode = null;
+          _isProcessing = false;
         });
+        
+        // Don't start animation immediately - only when code detected
+        _animationController.reset();
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to initialize camera: $e')),
+          SnackBar(content: Text('Failed to start scanner: $e')),
         );
       }
     }
   }
 
-  void _stopCamera() {
-    _cameraController?.dispose();
-    _cameraController = null;
-    setState(() {
-      _isCameraInitialized = false;
-      _isCameraActive = false;
-    });
+  void _stopScanner() {
+    _scannerController?.dispose();
+    _scannerController = null;
+    _animationController.stop();
+    _animationController.reset();
+    
+    if (mounted) {
+      setState(() {
+        _isScannerActive = false;
+        _scannedCode = null;
+        _isProcessing = false;
+      });
+    }
+  }
+
+  void _onBarcodeDetected(BarcodeCapture capture) {
+    final List<Barcode> barcodes = capture.barcodes;
+    
+    if (barcodes.isNotEmpty && !_isProcessing) {
+      final barcode = barcodes.first;
+      final code = barcode.rawValue ?? barcode.displayValue;
+      
+      if (code != null && code.isNotEmpty) {
+        // Start processing state and show scanning line
+        if (mounted) {
+          setState(() {
+            _isProcessing = true;
+          });
+        }
+        
+        // Start the scanning line animation when code is detected
+        _animationController.reset();
+        _animationController.repeat();
+        
+        // Simulate processing time and then show result
+        Future.delayed(const Duration(milliseconds: 1200), () {
+          if (mounted) {
+            setState(() {
+              _scannedCode = code;
+              _isProcessing = false;
+            });
+          }
+          
+          _animationController.stop();
+          _scannerController?.stop();
+        });
+      }
+    }
+  }
+
+  void _restartScan() {
+    if (mounted) {
+      setState(() {
+        _scannedCode = null;
+        _isProcessing = false;
+      });
+    }
+    _animationController.reset();
+    _scannerController?.start();
   }
 
   @override
@@ -467,7 +475,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            // Camera preview box
+            // Scanner preview box
             Container(
               width: 320,
               height: 320,
@@ -485,8 +493,74 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
               ),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(17),
-                child: _isCameraInitialized && _cameraController != null
-                    ? CameraPreview(_cameraController!)
+                child: _isScannerActive && _scannerController != null
+                    ? Stack(
+                        children: [
+                          MobileScanner(
+                            controller: _scannerController!,
+                            onDetect: _onBarcodeDetected,
+                          ),
+                          // Only show scanning line when processing a detected code
+                          if (_isProcessing)
+                            AnimatedBuilder(
+                              animation: _animationController,
+                              builder: (context, child) {
+                                return CustomPaint(
+                                  painter: _ScanLinePainter(_animationController.value),
+                                  child: const SizedBox.expand(),
+                                );
+                              },
+                            ),
+                          // Show processing status overlay
+                          if (_isProcessing)
+                            Positioned(
+                              bottom: 10,
+                              left: 0,
+                              right: 0,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                                margin: const EdgeInsets.symmetric(horizontal: 20),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.7),
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                                child: Text(
+                                  "Processing QR code...",
+                                  textAlign: TextAlign.center,
+                                  style: GoogleFonts.roboto(
+                                    color: Colors.white,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          // Show ready status when not processing
+                          if (_isScannerActive && !_isProcessing && _scannedCode == null)
+                            Positioned(
+                              bottom: 10,
+                              left: 0,
+                              right: 0,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                                margin: const EdgeInsets.symmetric(horizontal: 20),
+                                decoration: BoxDecoration(
+                                  color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.8),
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                                child: Text(
+                                  "Point at QR code or barcode",
+                                  textAlign: TextAlign.center,
+                                  style: GoogleFonts.roboto(
+                                    color: Colors.white,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      )
                     : Center(
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
@@ -498,7 +572,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
                             ),
                             const SizedBox(height: 16),
                             Text(
-                              _isCameraActive ? "Initializing camera..." : "QR & Barcode Scanner",
+                              "QR & Barcode Scanner",
                               textAlign: TextAlign.center,
                               style: GoogleFonts.roboto(
                                 fontSize: 18,
@@ -523,6 +597,50 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
             
             const SizedBox(height: 32),
             
+            // Show scanned result
+            if (_scannedCode != null)
+              Column(
+                children: [
+                  Text(
+                    'Code Found:',
+                    style: GoogleFonts.roboto(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      _scannedCode!,
+                      style: GoogleFonts.roboto(
+                        fontSize: 15,
+                        color: Colors.black87,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  ElevatedButton.icon(
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Scan Again'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Theme.of(context).colorScheme.primary,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    onPressed: _restartScan,
+                  ),
+                  const SizedBox(height: 32),
+                ],
+              ),
+            
             // Camera control button
             Container(
               decoration: BoxDecoration(
@@ -544,7 +662,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
               child: Material(
                 color: Colors.transparent,
                 child: InkWell(
-                  onTap: _isCameraActive ? _stopCamera : _initializeCamera,
+                  onTap: _isScannerActive ? _stopScanner : _startScanner,
                   borderRadius: BorderRadius.circular(35),
                   child: Container(
                     width: 70,
@@ -553,7 +671,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
                       shape: BoxShape.circle,
                     ),
                     child: Icon(
-                      _isCameraActive ? Icons.camera_alt_outlined : Icons.camera_alt,
+                      _isScannerActive ? Icons.stop : Icons.qr_code_scanner,
                       size: 32,
                       color: Colors.white,
                     ),
@@ -565,7 +683,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
             const SizedBox(height: 16),
             
             Text(
-              _isCameraActive ? "Tap to stop camera" : "Tap to start camera",
+              _isScannerActive ? "Tap to stop scanner" : "Tap to start scanner",
               style: GoogleFonts.roboto(
                 fontSize: 14,
                 color: Colors.grey.shade600,
@@ -578,6 +696,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
     );
   }
 }
+
 class NotificationsScreen extends StatelessWidget {
   const NotificationsScreen({super.key});
   @override
@@ -845,4 +964,35 @@ class ItemEditingScreen extends StatelessWidget {
   }
 }
 
+// Custom painter for the animated scanning line
+class _ScanLinePainter extends CustomPainter {
+  final double progress;
+  
+  _ScanLinePainter(this.progress);
 
+  @override
+  void paint(Canvas canvas, Size size) {
+    final themeBlue = const Color(0xFF4DB6AC); // Teal blue color matching your theme
+    
+    // Main scanning line
+    final paint = Paint()
+      ..color = themeBlue.withValues(alpha: 0.9)
+      ..strokeWidth = 4;
+    
+    final y = progress * size.height;
+    canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    
+    // Glowing effect
+    final glowPaint = Paint()
+      ..color = themeBlue.withValues(alpha: 0.3)
+      ..strokeWidth = 16
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8);
+    
+    canvas.drawLine(Offset(0, y), Offset(size.width, y), glowPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _ScanLinePainter oldDelegate) {
+    return oldDelegate.progress != progress;
+  }
+}
