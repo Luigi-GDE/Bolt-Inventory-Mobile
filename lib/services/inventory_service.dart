@@ -16,16 +16,31 @@ class InventoryService {
           .select('''
             *,
             suppliers(name),
-            locations(name)
+            locations(name),
+            inventory_items(id, status)
           ''')
           .order('created_at', ascending: false);
       
       return (response as List).map((item) {
         final supplierName = item['suppliers']?['name'] as String?;
         final locationName = item['locations']?['name'] as String?;
+        final trackingType = item['tracking_type'] as String? ?? 'location';
+        
+        int displayQuantity;
+        if (trackingType == 'per_item') {
+          // For per-item tracking, calculate actual quantity from inventory_items
+          final inventoryItems = item['inventory_items'] as List<dynamic>? ?? [];
+          displayQuantity = inventoryItems.where((invItem) => 
+            invItem['status'] == 'in_stock'
+          ).length;
+        } else {
+          // For location tracking, use the manual quantity from inventory table
+          displayQuantity = item['quantity'] as int;
+        }
         
         return InventoryItem.fromJson({
           ...item,
+          'quantity': displayQuantity,
           'supplier_name': supplierName,
           'location_name': locationName,
         });
@@ -47,7 +62,8 @@ class InventoryService {
           .select('''
             *,
             suppliers(name),
-            locations(name)
+            locations(name),
+            inventory_items(id, status)
           ''');
 
       if (searchTerm != null && searchTerm.isNotEmpty) {
@@ -61,9 +77,23 @@ class InventoryService {
       return (response as List).map((item) {
         final supplierName = item['suppliers']?['name'] as String?;
         final locationName = item['locations']?['name'] as String?;
+        final trackingType = item['tracking_type'] as String? ?? 'location';
+        
+        int displayQuantity;
+        if (trackingType == 'per_item') {
+          // For per-item tracking, calculate actual quantity from inventory_items
+          final inventoryItems = item['inventory_items'] as List<dynamic>? ?? [];
+          displayQuantity = inventoryItems.where((invItem) => 
+            invItem['status'] == 'in_stock'
+          ).length;
+        } else {
+          // For location tracking, use the manual quantity from inventory table
+          displayQuantity = item['quantity'] as int;
+        }
         
         return InventoryItem.fromJson({
           ...item,
+          'quantity': displayQuantity,
           'supplier_name': supplierName,
           'location_name': locationName,
         });
@@ -120,7 +150,8 @@ class InventoryService {
           .select('''
             *,
             suppliers(name),
-            locations(name)
+            locations(name),
+            inventory_items(id, status)
           ''');
 
       // Apply search filter
@@ -147,9 +178,23 @@ class InventoryService {
         List<InventoryItem> items = (result as List).map((item) {
           final supplierName = item['suppliers']?['name'] as String?;
           final locationName = item['locations']?['name'] as String?;
+          final trackingType = item['tracking_type'] as String? ?? 'location';
+          
+          int displayQuantity;
+          if (trackingType == 'per_item') {
+            // For per-item tracking, calculate actual quantity from inventory_items
+            final inventoryItems = item['inventory_items'] as List<dynamic>? ?? [];
+            displayQuantity = inventoryItems.where((invItem) => 
+              invItem['status'] == 'in_stock'
+            ).length;
+          } else {
+            // For location tracking, use the manual quantity from inventory table
+            displayQuantity = item['quantity'] as int;
+          }
           
           return InventoryItem.fromJson({
             ...item,
+            'quantity': displayQuantity,
             'supplier_name': supplierName,
             'location_name': locationName,
           });
@@ -168,9 +213,23 @@ class InventoryService {
       List<InventoryItem> items = (response as List).map((item) {
         final supplierName = item['suppliers']?['name'] as String?;
         final locationName = item['locations']?['name'] as String?;
+        final trackingType = item['tracking_type'] as String? ?? 'location';
+        
+        int displayQuantity;
+        if (trackingType == 'per_item') {
+          // For per-item tracking, calculate actual quantity from inventory_items
+          final inventoryItems = item['inventory_items'] as List<dynamic>? ?? [];
+          displayQuantity = inventoryItems.where((invItem) => 
+            invItem['status'] == 'in_stock'
+          ).length;
+        } else {
+          // For location tracking, use the manual quantity from inventory table
+          displayQuantity = item['quantity'] as int;
+        }
         
         return InventoryItem.fromJson({
           ...item,
+          'quantity': displayQuantity,
           'supplier_name': supplierName,
           'location_name': locationName,
         });
@@ -223,16 +282,31 @@ class InventoryService {
           .select('''
             *,
             suppliers(name),
-            locations(name)
+            locations(name),
+            inventory_items(id, status)
           ''')
           .eq('id', id)
           .single();
       
       final supplierName = response['suppliers']?['name'] as String?;
       final locationName = response['locations']?['name'] as String?;
+      final trackingType = response['tracking_type'] as String? ?? 'location';
+      
+      int displayQuantity;
+      if (trackingType == 'per_item') {
+        // For per-item tracking, calculate actual quantity from inventory_items
+        final inventoryItems = response['inventory_items'] as List<dynamic>? ?? [];
+        displayQuantity = inventoryItems.where((invItem) => 
+          invItem['status'] == 'in_stock'
+        ).length;
+      } else {
+        // For location tracking, use the manual quantity from inventory table
+        displayQuantity = response['quantity'] as int;
+      }
       
       return InventoryItem.fromJson({
         ...response,
+        'quantity': displayQuantity,
         'supplier_name': supplierName,
         'location_name': locationName,
       });
@@ -244,6 +318,134 @@ class InventoryService {
   // Legacy method for backward compatibility
   Future<List<InventoryItem>> getInventoryItems() async {
     return getAllInventoryItems();
+  }
+
+  /// Update inventory stock quantity (for shipments)
+  Future<InventoryItem> updateInventoryStock({
+    required String inventoryId,
+    required int quantityChange,
+    required String operation, // 'add' for incoming, 'subtract' for outgoing
+  }) async {
+    try {
+      // First get current stock
+      final currentItem = await getInventoryItemById(inventoryId);
+      if (currentItem == null) {
+        throw Exception('Inventory item not found');
+      }
+
+      int newQuantity;
+      if (operation == 'add') {
+        newQuantity = currentItem.quantity + quantityChange;
+      } else if (operation == 'subtract') {
+        newQuantity = currentItem.quantity - quantityChange;
+        if (newQuantity < 0) {
+          throw Exception('Insufficient stock. Available: ${currentItem.quantity}, Requested: $quantityChange');
+        }
+      } else {
+        throw Exception('Invalid operation. Use "add" or "subtract"');
+      }
+
+      // Update the stock
+      final response = await _client
+          .from('inventory')
+          .update({'quantity': newQuantity})
+          .eq('id', inventoryId)
+          .select('''
+            *,
+            suppliers(name),
+            locations(name)
+          ''')
+          .single();
+
+      final supplierName = response['suppliers']?['name'] as String?;
+      final locationName = response['locations']?['name'] as String?;
+      
+      return InventoryItem.fromJson({
+        ...response,
+        'supplier_name': supplierName,
+        'location_name': locationName,
+      });
+    } catch (e) {
+      throw Exception('Failed to update inventory stock: $e');
+    }
+  }
+
+  // Sync inventory quantities for per-item tracked items
+  Future<void> syncInventoryQuantities({String? specificInventoryId}) async {
+    try {
+      List<Map<String, dynamic>> inventoriesToSync;
+      
+      if (specificInventoryId != null) {
+        // Sync specific inventory item
+        final response = await _client
+            .from('inventory')
+            .select('id, tracking_type')
+            .eq('id', specificInventoryId)
+            .eq('tracking_type', 'per_item');
+        inventoriesToSync = List<Map<String, dynamic>>.from(response);
+      } else {
+        // Sync all per-item tracked inventories
+        final response = await _client
+            .from('inventory')
+            .select('id, tracking_type')
+            .eq('tracking_type', 'per_item');
+        inventoriesToSync = List<Map<String, dynamic>>.from(response);
+      }
+
+      for (final inventory in inventoriesToSync) {
+        final inventoryId = inventory['id'] as String;
+        
+        // Count actual in-stock items
+        final itemsResponse = await _client
+            .from('inventory_items')
+            .select('id')
+            .eq('inventory_id', inventoryId)
+            .eq('status', 'in_stock');
+        
+        final actualCount = itemsResponse.length;
+        
+        // Update the inventory quantity
+        await _client
+            .from('inventory')
+            .update({'quantity': actualCount})
+            .eq('id', inventoryId);
+      }
+    } catch (e) {
+      throw Exception('Failed to sync inventory quantities: $e');
+    }
+  }
+
+  // Sync quantity for a specific inventory item after item changes
+  Future<void> syncInventoryQuantity(String inventoryId) async {
+    try {
+      // Check if this inventory uses per-item tracking
+      final inventoryResponse = await _client
+          .from('inventory')
+          .select('tracking_type')
+          .eq('id', inventoryId)
+          .single();
+      
+      final trackingType = inventoryResponse['tracking_type'] as String?;
+      
+      if (trackingType == 'per_item') {
+        // Count actual in-stock items
+        final itemsResponse = await _client
+            .from('inventory_items')
+            .select('id')
+            .eq('inventory_id', inventoryId)
+            .eq('status', 'in_stock');
+        
+        final actualCount = itemsResponse.length;
+        
+        // Update the inventory quantity
+        await _client
+            .from('inventory')
+            .update({'quantity': actualCount})
+            .eq('id', inventoryId);
+      }
+    } catch (e) {
+      throw Exception('Failed to sync inventory quantity: $e');
+    }
   }
 }
 

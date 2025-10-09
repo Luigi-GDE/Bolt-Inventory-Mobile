@@ -5,9 +5,60 @@ import '../models/inventory_item_detail.dart';
 import '../models/supplier.dart';
 import '../models/location.dart';
 import '../services/inventory_service.dart';
+import '../widgets/inventory_skeleton.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import '../config/supabase_config.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+
+// Inventory Item Detail Service for individual items management
+class InventoryItemDetailService {
+  final SupabaseClient _client = SupabaseConfig.client;
+
+  // Get items for a specific inventory with pagination
+  Future<List<InventoryItemDetail>> getItemsForInventoryPaginated({
+    required String inventoryId,
+    required int page,
+    required int limit,
+    String? searchTerm,
+    ItemStatus? statusFilter,
+  }) async {
+    try {
+      var query = _client
+          .from('inventory_items')
+          .select('''
+            *,
+            inventory(item_name, inventory_number)
+          ''')
+          .eq('inventory_id', inventoryId);
+
+      if (searchTerm != null && searchTerm.isNotEmpty) {
+        query = query.or('serial_number.ilike.%$searchTerm%,barcode.ilike.%$searchTerm%,qr_code.ilike.%$searchTerm%');
+      }
+
+      if (statusFilter != null) {
+        query = query.eq('status', statusFilter.value);
+      }
+
+      final response = await query
+          .order('created_at', ascending: false)
+          .range(page * limit, (page + 1) * limit - 1);
+      
+      return (response as List).map((item) => InventoryItemDetail.fromJson(item)).toList();
+    } catch (e) {
+      throw Exception('Failed to fetch inventory item details: $e');
+    }
+  }
+}
 
 class InventoryPage extends StatefulWidget {
-  const InventoryPage({super.key});
+  final InventoryItemDetail? highlightedItem;
+  final Location? highlightedLocation;
+  
+  const InventoryPage({
+    super.key,
+    this.highlightedItem,
+    this.highlightedLocation,
+  });
 
   @override
   State<InventoryPage> createState() => _InventoryPageState();
@@ -22,6 +73,7 @@ class _InventoryPageState extends State<InventoryPage> with SingleTickerProvider
   List<InventoryItem> _stockItems = [];
   List<InventoryItem> _filteredStockItems = [];
   bool _isStockLoading = true;
+  bool _isInitialStockLoad = true; // Track if this is the first load
   String? _stockErrorMessage;
   bool _isStockCardView = true;
   String _stockSortBy = 'name';
@@ -38,7 +90,7 @@ class _InventoryPageState extends State<InventoryPage> with SingleTickerProvider
   List<InventoryItemDetail> _filteredIndividualItems = [];
   bool _isIndividualLoading = false;
   String? _individualErrorMessage;
-  bool _isIndividualCardView = true;
+
   int _individualCurrentPage = 0;
   final int _individualPageSize = 20;
   bool _hasMoreIndividualItems = true;
@@ -47,12 +99,35 @@ class _InventoryPageState extends State<InventoryPage> with SingleTickerProvider
   List<Supplier> _suppliers = [];
   List<Location> _locations = [];
   
+  // Highlighted item for QR scanner navigation
+  InventoryItemDetail? _highlightedItem;
+  Location? _highlightedLocation;
+  
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
     _tabController.addListener(_onTabChanged);
     _searchController.addListener(_onSearchChanged);
+    
+    // Handle highlighted item from QR scanner
+    _highlightedItem = widget.highlightedItem;
+    _highlightedLocation = widget.highlightedLocation;
+    
+    if (_highlightedItem != null) {
+      // If we have a highlighted item, start on the Individual Items tab
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _tabController.animateTo(1);
+        _handleHighlightedItem();
+      });
+    } else if (_highlightedLocation != null) {
+      // If we have a highlighted location, stay on Stock Overview tab and apply filter
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _tabController.animateTo(0); // Stay on Stock Overview
+        _handleHighlightedLocation();
+      });
+    }
+    
     _loadInitialData();
   }
 
@@ -63,28 +138,95 @@ class _InventoryPageState extends State<InventoryPage> with SingleTickerProvider
     super.dispose();
   }
 
+  void _handleHighlightedItem() async {
+    if (_highlightedItem != null) {
+      // Use post-frame callback to avoid setState during build
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        // Find the inventory item that contains this individual item
+        final inventoryId = _highlightedItem!.inventoryId;
+        
+        // Find the inventory item in the stock items
+        final inventoryItem = _stockItems.firstWhere(
+          (item) => item.id == inventoryId,
+          orElse: () => InventoryItem(
+            id: inventoryId,
+            itemName: _highlightedItem!.itemName ?? 'Unknown Item',
+            inventoryNumber: _highlightedItem!.inventoryNumber ?? 'Unknown',
+            quantity: 1,
+            lowStockThreshold: 0,
+            createdAt: DateTime.now(),
+            trackingType: 'per_item',
+          ),
+        );
+        
+        // Set the selected inventory item and load individual items
+        _selectedInventoryForDetails = inventoryItem;
+        await _fetchIndividualItems(refresh: true);
+      });
+    }
+  }
+
+  void _handleHighlightedLocation() async {
+    if (_highlightedLocation != null) {
+      // Use post-frame callback to avoid setState during build
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        // Set the location filter to show items from the scanned location
+        setState(() {
+          _selectedLocation = _highlightedLocation!.id;
+        });
+        // Refresh the stock items with the location filter applied
+        await _fetchStockItems(refresh: true);
+      });
+    }
+  }
+
   void _onTabChanged() {
     if (_tabController.indexIsChanging) {
       _searchController.clear();
       if (_tabController.index == 0) {
         // Clear selection when going back to Stock Overview
-        setState(() {
-          _selectedInventoryForDetails = null;
-          _individualItems.clear();
-          _filteredIndividualItems.clear();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            setState(() {
+              _selectedInventoryForDetails = null;
+              _individualItems.clear();
+              _filteredIndividualItems.clear();
+            });
+            
+            // Show skeleton loading briefly when switching back to stock tab if we have cached data
+            if (!_isInitialStockLoad && _stockItems.isNotEmpty) {
+              setState(() {
+                _isStockLoading = true;
+              });
+              
+              // Brief delay to show skeleton, then show cached data
+              Future.delayed(const Duration(milliseconds: 400), () {
+                if (mounted) {
+                  setState(() {
+                    _isStockLoading = false;
+                  });
+                }
+              });
+            } else {
+              _fetchStockItems(refresh: true);
+            }
+          }
         });
-        _fetchStockItems(refresh: true);
       } else {
         // If no item is selected, don't load anything
-        if (_selectedInventoryForDetails == null) {
-          setState(() {
-            _individualItems.clear();
-            _filteredIndividualItems.clear();
-            _isIndividualLoading = false;
-          });
-        } else {
-          _fetchIndividualItems(refresh: true);
-        }
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            if (_selectedInventoryForDetails == null) {
+              setState(() {
+                _individualItems.clear();
+                _filteredIndividualItems.clear();
+                _isIndividualLoading = false;
+              });
+            } else {
+              _fetchIndividualItems(refresh: true);
+            }
+          }
+        });
       }
     }
   }
@@ -115,10 +257,12 @@ class _InventoryPageState extends State<InventoryPage> with SingleTickerProvider
   }
 
   Future<void> _loadInitialData() async {
+    // Start background sync and data loading in parallel
     await Future.wait([
       _fetchSuppliers(),
       _fetchLocations(),
       _fetchStockItems(),
+      _syncQuantitiesInBackground(), // Sync quantities in background on app load
     ]);
     // Don't load individual items initially - they'll be loaded when an item is selected
   }
@@ -187,6 +331,7 @@ class _InventoryPageState extends State<InventoryPage> with SingleTickerProvider
           }
           _hasMoreStockItems = items.length == _stockPageSize;
           _isStockLoading = false;
+          _isInitialStockLoad = false; // Mark that initial stock load is complete
           _filterStockItems();
         });
       }
@@ -195,6 +340,7 @@ class _InventoryPageState extends State<InventoryPage> with SingleTickerProvider
         setState(() {
           _stockErrorMessage = e.toString();
           _isStockLoading = false;
+          _isInitialStockLoad = false; // Mark that initial stock load is complete even on error
         });
       }
     }
@@ -287,6 +433,17 @@ class _InventoryPageState extends State<InventoryPage> with SingleTickerProvider
       }).toList();
     }
     if (mounted) setState(() {});
+  }
+
+  // Background sync inventory quantities method
+  Future<void> _syncQuantitiesInBackground() async {
+    try {
+      // Perform the sync silently in the background
+      await _service.syncInventoryQuantities();
+    } catch (e) {
+      // Log error but don't show UI errors for background sync
+      debugPrint('Background sync failed: $e');
+    }
   }
 
   void _showStockFilters() {
@@ -513,22 +670,28 @@ class _InventoryPageState extends State<InventoryPage> with SingleTickerProvider
     }
   }
 
-  Widget _buildStockItemCard(InventoryItem item) {
+  Widget _buildStockItemCard(InventoryItem item, {bool isHighlighted = false}) {
     final bool isPerItemTracking = item.trackingType == 'per_item';
     
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: isHighlighted 
+          ? const Color(0xFF4DB6AC).withValues(alpha: 0.05)
+          : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: const Color(0xFF4DB6AC).withValues(alpha: 0.3), 
-          width: 1.5
+          color: isHighlighted 
+            ? const Color(0xFF4DB6AC)
+            : const Color(0xFF4DB6AC).withValues(alpha: 0.3), 
+          width: isHighlighted ? 2 : 1.5
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.05),
-            blurRadius: 12,
+            color: isHighlighted 
+              ? const Color(0xFF4DB6AC).withValues(alpha: 0.2)
+              : Colors.black.withValues(alpha: 0.05),
+            blurRadius: isHighlighted ? 8 : 12,
             offset: const Offset(0, 4),
           ),
         ],
@@ -544,6 +707,31 @@ class _InventoryPageState extends State<InventoryPage> with SingleTickerProvider
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (isHighlighted) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    margin: const EdgeInsets.only(bottom: 12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF4DB6AC),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.location_on, color: Colors.white, size: 16),
+                        const SizedBox(width: 4),
+                        Text(
+                          'IN SCANNED LOCATION',
+                          style: GoogleFonts.roboto(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 // Header with item name and low stock warning
                 Row(
                   children: [
@@ -679,20 +867,37 @@ class _InventoryPageState extends State<InventoryPage> with SingleTickerProvider
     );
   }
 
-  Widget _buildStockItemRow(InventoryItem item) {
+  Widget _buildStockItemRow(InventoryItem item, {bool isHighlighted = false}) {
     final bool isPerItemTracking = item.trackingType == 'per_item';
     
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: isHighlighted 
+          ? const Color(0xFF4DB6AC).withValues(alpha: 0.05)
+          : Colors.white,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Colors.grey.shade200),
+        border: Border.all(
+          color: isHighlighted 
+            ? const Color(0xFF4DB6AC)
+            : Colors.grey.shade200,
+          width: isHighlighted ? 2 : 1,
+        ),
       ),
       child: ListTile(
         // Only make tappable if it's per-item tracking
         onTap: isPerItemTracking ? () => _switchToIndividualItemsTab(item) : null,
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        leading: isHighlighted 
+          ? Container(
+              padding: const EdgeInsets.all(4),
+              decoration: const BoxDecoration(
+                color: Color(0xFF4DB6AC),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.location_on, color: Colors.white, size: 16),
+            )
+          : null,
         title: Row(
           children: [
             Expanded(
@@ -790,234 +995,570 @@ class _InventoryPageState extends State<InventoryPage> with SingleTickerProvider
     );
   }
 
-  Widget _buildIndividualItemCard(InventoryItemDetail item) {
-    return Card(
+  Widget _buildIndividualItemCard(InventoryItemDetail item, {bool isHighlighted = false}) {
+    return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      elevation: 2,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+      decoration: BoxDecoration(
+        color: isHighlighted 
+          ? const Color(0xFF4DB6AC).withValues(alpha: 0.05)
+          : Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: isHighlighted 
+            ? const Color(0xFF4DB6AC)
+            : const Color(0xFF4DB6AC).withValues(alpha: 0.3), 
+          width: isHighlighted ? 2 : 1.5
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: isHighlighted 
+              ? const Color(0xFF4DB6AC).withValues(alpha: 0.2)
+              : Colors.black.withValues(alpha: 0.05),
+            blurRadius: isHighlighted ? 8 : 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: () => _showItemDetailsDialog(item),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: Text(
-                    item.itemName ?? 'Unknown Item',
+                if (isHighlighted) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    margin: const EdgeInsets.only(bottom: 8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF4DB6AC),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.search, color: Colors.white, size: 16),
+                        const SizedBox(width: 4),
+                        Text(
+                          'SCANNED ITEM',
+                          style: GoogleFonts.roboto(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        item.itemName ?? 'Unknown Item',
+                        style: GoogleFonts.roboto(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: isHighlighted 
+                            ? const Color(0xFF4DB6AC)
+                            : const Color(0xFF0D47A1),
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: _getStatusColor(item.status).withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        _getStatusDisplayName(item.status),
+                        style: GoogleFonts.roboto(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: _getStatusColor(item.status),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showItemDetailsDialog(InventoryItemDetail item) {
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return Dialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          child: Container(
+            padding: const EdgeInsets.all(20),
+            constraints: const BoxConstraints(maxWidth: 400),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Header
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF4DB6AC).withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Icon(
+                        Icons.inventory_2,
+                        color: const Color(0xFF4DB6AC),
+                        size: 24,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        'Item Details',
+                        style: GoogleFonts.roboto(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF0D47A1),
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
+                
+                const SizedBox(height: 20),
+                
+                // Item name and status
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.grey[50],
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.grey[200]!),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              item.itemName ?? 'Unknown Item',
+                              style: GoogleFonts.roboto(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                                color: const Color(0xFF0D47A1),
+                              ),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: _getStatusColor(item.status).withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              _getStatusDisplayName(item.status),
+                              style: GoogleFonts.roboto(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: _getStatusColor(item.status),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      _buildDetailRow('Inventory #', item.inventoryNumber ?? 'N/A'),
+                      if (item.serialNumber?.isNotEmpty == true)
+                        _buildDetailRow('Serial Number', item.serialNumber!),
+                      if (item.barcode?.isNotEmpty == true)
+                        _buildDetailRow('Barcode', item.barcode!),
+                      if (item.qrCode?.isNotEmpty == true)
+                        _buildDetailRow('QR Code', item.qrCode!),
+                      _buildDetailRow('Created', _formatDate(item.createdAt)),
+                    ],
+                  ),
+                ),
+                
+                // QR Code Section
+                if (item.qrCode?.isNotEmpty == true) ...[
+                  const SizedBox(height: 20),
+                  Text(
+                    'QR Code',
                     style: GoogleFonts.roboto(
                       fontSize: 16,
                       fontWeight: FontWeight.w600,
+                      color: const Color(0xFF0D47A1),
                     ),
                   ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: _getStatusColor(item.status).withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(6),
+                  const SizedBox(height: 12),
+                  Center(
+                    child: Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.grey[300]!),
+                      ),
+                      child: QrImageView(
+                        data: item.qrCode!,
+                        version: QrVersions.auto,
+                        size: 200,
+                        backgroundColor: Colors.white,
+                      ),
+                    ),
                   ),
-                  child: Text(
-                    _getStatusDisplayName(item.status),
-                    style: GoogleFonts.roboto(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: _getStatusColor(item.status),
+                ],
+                
+                const SizedBox(height: 20),
+                
+                // Close button
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF4DB6AC),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    child: Text(
+                      'Close',
+                      style: GoogleFonts.roboto(
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            Text(
-              'Inventory #: ${item.inventoryNumber ?? 'N/A'}',
-              style: GoogleFonts.roboto(fontSize: 14, color: const Color(0xFF0D47A1)),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildDetailRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 100,
+            child: Text(
+              label,
+              style: GoogleFonts.roboto(
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+                color: Colors.grey[600],
+              ),
             ),
-            if (item.serialNumber?.isNotEmpty == true) ...[
-              const SizedBox(height: 4),
-              Text(
-                'Serial: ${item.serialNumber}',
-                style: GoogleFonts.roboto(fontSize: 14, color: const Color(0xFF0D47A1)),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: GoogleFonts.roboto(
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+                color: const Color(0xFF0D47A1),
               ),
-            ],
-            if (item.qrCode?.isNotEmpty == true || item.barcode?.isNotEmpty == true) ...[
-              const SizedBox(height: 4),
-              Row(
-                children: [
-                  if (item.qrCode?.isNotEmpty == true) ...[
-                    Icon(Icons.qr_code, size: 16, color: const Color(0xFF4DB6AC)),
-                    const SizedBox(width: 4),
-                    Text(
-                      item.qrCode!,
-                      style: GoogleFonts.roboto(fontSize: 12, color: const Color(0xFF0D47A1)),
-                    ),
-                  ],
-                  if (item.barcode?.isNotEmpty == true) ...[
-                    if (item.qrCode?.isNotEmpty == true) const SizedBox(width: 12),
-                    Icon(Icons.barcode_reader, size: 16, color: const Color(0xFF4DB6AC)),
-                    const SizedBox(width: 4),
-                    Text(
-                      item.barcode!,
-                      style: GoogleFonts.roboto(fontSize: 12, color: const Color(0xFF0D47A1)),
-                    ),
-                  ],
-                ],
-              ),
-            ],
-          ],
-        ),
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildIndividualItemRow(InventoryItemDetail item) {
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Colors.grey.shade200),
-      ),
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        title: Row(
-          children: [
-            Expanded(
-              flex: 3,
-              child: Text(
-                item.itemName ?? 'Unknown Item',
-                style: GoogleFonts.roboto(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: const Color(0xFF0D47A1),
-                ),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            Expanded(
-              flex: 2,
-              child: Text(
-                item.serialNumber ?? 'No Serial',
-                style: GoogleFonts.robotoMono(
-                  fontSize: 12,
-                  color: const Color(0xFF0D47A1).withValues(alpha: 0.7),
-                ),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: _getStatusColor(item.status).withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(
-                _getStatusDisplayName(item.status),
-                style: GoogleFonts.roboto(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w600,
-                  color: _getStatusColor(item.status),
-                ),
-              ),
-            ),
-          ],
-        ),
-        subtitle: item.qrCode != null || item.barcode != null
-            ? Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Row(
-                  children: [
-                    if (item.qrCode?.isNotEmpty == true) ...[
-                      Icon(Icons.qr_code, size: 14, color: const Color(0xFF4DB6AC)),
-                      const SizedBox(width: 4),
-                      Text(
-                        item.qrCode!,
-                        style: GoogleFonts.roboto(
-                          fontSize: 11,
-                          color: const Color(0xFF0D47A1).withValues(alpha: 0.6),
-                        ),
-                      ),
-                    ],
-                    if (item.barcode?.isNotEmpty == true) ...[
-                      if (item.qrCode?.isNotEmpty == true) const SizedBox(width: 12),
-                      Icon(Icons.barcode_reader, size: 14, color: const Color(0xFF4DB6AC)),
-                      const SizedBox(width: 4),
-                      Text(
-                        item.barcode!,
-                        style: GoogleFonts.roboto(
-                          fontSize: 11,
-                          color: const Color(0xFF0D47A1).withValues(alpha: 0.6),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              )
-            : null,
-      ),
-    );
+  String _formatDate(DateTime dateTime) {
+    return '${dateTime.day}/${dateTime.month}/${dateTime.year} ${dateTime.hour.toString().padLeft(2, '0')}:${dateTime.minute.toString().padLeft(2, '0')}';
   }
+
+
 
   Widget _buildStockTab() {
-    if (_isStockLoading && _stockItems.isEmpty) {
-      return const Center(
-        child: CircularProgressIndicator(),
-      );
-    }
-
-    if (_stockErrorMessage != null && _stockItems.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.error_outline, size: 64, color: const Color(0xFFFFA726)),
-            const SizedBox(height: 16),
-            Text(
-              'Error loading stock items',
-              style: GoogleFonts.roboto(fontSize: 18, fontWeight: FontWeight.w600),
+    // Error state (only if no items and there's an error)
+    if (_stockErrorMessage != null && _stockItems.isEmpty && !_isStockLoading) {
+      return Column(
+        children: [
+          // Search and view toggle buttons section (always shown)
+          Container(
+            color: const Color(0xFF4DB6AC),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Row(
+              children: [
+                // Search bar
+                Expanded(
+                  child: SizedBox(
+                    height: 40,
+                    child: TextField(
+                      controller: _searchController,
+                      style: const TextStyle(color: Color(0xFF0D47A1)),
+                      decoration: InputDecoration(
+                        hintText: 'Search items...',
+                        hintStyle: TextStyle(color: Colors.grey.shade500),
+                        prefixIcon: Icon(Icons.search, size: 20, color: Colors.grey.shade600),
+                        filled: true,
+                        fillColor: Colors.white,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide.none,
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide.none,
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: const BorderSide(color: Colors.white, width: 2),
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                // View toggle and filter buttons
+                IconButton(
+                  onPressed: () {
+                    setState(() {
+                      _isStockCardView = !_isStockCardView;
+                    });
+                  },
+                  icon: Icon(
+                    _isStockCardView ? Icons.table_rows : Icons.grid_view,
+                    color: Colors.white,
+                    size: 24,
+                  ),
+                  tooltip: 'Toggle View',
+                ),
+                IconButton(
+                  onPressed: _showStockFilters,
+                  icon: const Icon(Icons.filter_list, color: Colors.white, size: 24),
+                  tooltip: 'Filter & Sort',
+                ),
+              ],
             ),
-            const SizedBox(height: 8),
-            Text(
-              _stockErrorMessage!,
-              style: GoogleFonts.roboto(color: const Color(0xFF0D47A1)),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 16),
-            ElevatedButton.icon(
-              onPressed: () => _fetchStockItems(refresh: true),
-              icon: const Icon(Icons.refresh),
-              label: const Text('Retry'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF4DB6AC),
-                foregroundColor: Colors.white,
+          ),
+          // Error content
+          Expanded(
+            child: Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.error_outline, size: 64, color: const Color(0xFFFFA726)),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Error loading stock items',
+                    style: GoogleFonts.roboto(fontSize: 18, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _stockErrorMessage!,
+                    style: GoogleFonts.roboto(color: const Color(0xFF0D47A1)),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 16),
+                  ElevatedButton.icon(
+                    onPressed: () => _fetchStockItems(refresh: true),
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Retry'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF4DB6AC),
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       );
     }
 
-    if (_filteredStockItems.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.inventory_2_outlined, size: 64, color: const Color(0xFF4DB6AC)),
-            const SizedBox(height: 16),
-            Text(
-              'No stock items found',
-              style: GoogleFonts.roboto(fontSize: 18, fontWeight: FontWeight.w600),
+    // Loading state with skeleton
+    if (_isStockLoading && (_stockItems.isEmpty || _isInitialStockLoad)) {
+      return Column(
+        children: [
+          // Search and view toggle buttons section (always shown)
+          Container(
+            color: const Color(0xFF4DB6AC),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Row(
+              children: [
+                // Search bar
+                Expanded(
+                  child: SizedBox(
+                    height: 40,
+                    child: TextField(
+                      controller: _searchController,
+                      style: const TextStyle(color: Color(0xFF0D47A1)),
+                      decoration: InputDecoration(
+                        hintText: 'Search items...',
+                        hintStyle: TextStyle(color: Colors.grey.shade500),
+                        prefixIcon: Icon(Icons.search, size: 20, color: Colors.grey.shade600),
+                        filled: true,
+                        fillColor: Colors.white,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide.none,
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide.none,
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: const BorderSide(color: Colors.white, width: 2),
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                // View toggle and filter buttons
+                IconButton(
+                  onPressed: () {
+                    setState(() {
+                      _isStockCardView = !_isStockCardView;
+                    });
+                  },
+                  icon: Icon(
+                    _isStockCardView ? Icons.table_rows : Icons.grid_view,
+                    color: Colors.white,
+                    size: 24,
+                  ),
+                  tooltip: 'Toggle View',
+                ),
+                IconButton(
+                  onPressed: _showStockFilters,
+                  icon: const Icon(Icons.filter_list, color: Colors.white, size: 24),
+                  tooltip: 'Filter & Sort',
+                ),
+              ],
             ),
-            const SizedBox(height: 8),
-            Text(
-              'Try adjusting your search or filters',
-              style: GoogleFonts.roboto(color: const Color(0xFF0D47A1)),
+          ),
+          // Skeleton loading
+          Expanded(
+            child: buildInventorySkeletonList(
+              isCardView: _isStockCardView,
+              itemCount: 8,
             ),
-          ],
-        ),
+          ),
+        ],
       );
     }
 
+    // Empty state
+    if (_filteredStockItems.isEmpty && !_isStockLoading) {
+      return Column(
+        children: [
+          // Search and view toggle buttons section (always shown)
+          Container(
+            color: const Color(0xFF4DB6AC),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Row(
+              children: [
+                // Search bar
+                Expanded(
+                  child: SizedBox(
+                    height: 40,
+                    child: TextField(
+                      controller: _searchController,
+                      style: const TextStyle(color: Color(0xFF0D47A1)),
+                      decoration: InputDecoration(
+                        hintText: 'Search items...',
+                        hintStyle: TextStyle(color: Colors.grey.shade500),
+                        prefixIcon: Icon(Icons.search, size: 20, color: Colors.grey.shade600),
+                        filled: true,
+                        fillColor: Colors.white,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide.none,
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide.none,
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: const BorderSide(color: Colors.white, width: 2),
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                // View toggle and filter buttons
+                IconButton(
+                  onPressed: () {
+                    setState(() {
+                      _isStockCardView = !_isStockCardView;
+                    });
+                  },
+                  icon: Icon(
+                    _isStockCardView ? Icons.table_rows : Icons.grid_view,
+                    color: Colors.white,
+                    size: 24,
+                  ),
+                  tooltip: 'Toggle View',
+                ),
+                IconButton(
+                  onPressed: _showStockFilters,
+                  icon: const Icon(Icons.filter_list, color: Colors.white, size: 24),
+                  tooltip: 'Filter & Sort',
+                ),
+              ],
+            ),
+          ),
+          // Empty state content
+          Expanded(
+            child: Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.inventory_2_outlined, size: 64, color: const Color(0xFF4DB6AC)),
+                  const SizedBox(height: 16),
+                  Text(
+                    'No stock items found',
+                    style: GoogleFonts.roboto(fontSize: 18, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Try adjusting your search or filters',
+                    style: GoogleFonts.roboto(color: const Color(0xFF0D47A1)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    // Data loaded - show actual content
     return Column(
       children: [
         // Search and view toggle buttons section
@@ -1028,7 +1569,7 @@ class _InventoryPageState extends State<InventoryPage> with SingleTickerProvider
             children: [
               // Search bar
               Expanded(
-                child: Container(
+                child: SizedBox(
                   height: 40,
                   child: TextField(
                     controller: _searchController,
@@ -1099,9 +1640,10 @@ class _InventoryPageState extends State<InventoryPage> with SingleTickerProvider
                 }
 
                 final item = _filteredStockItems[index];
+                final isHighlighted = _highlightedLocation != null && item.locationId == _highlightedLocation!.id;
                 return _isStockCardView 
-                    ? _buildStockItemCard(item)
-                    : _buildStockItemRow(item);
+                    ? _buildStockItemCard(item, isHighlighted: isHighlighted)
+                    : _buildStockItemRow(item, isHighlighted: isHighlighted);
               },
             ),
           ),
@@ -1145,73 +1687,164 @@ class _InventoryPageState extends State<InventoryPage> with SingleTickerProvider
     }
 
     if (_isIndividualLoading && _individualItems.isEmpty) {
-      return const Center(
-        child: CircularProgressIndicator(),
+      return Column(
+        children: [
+          // Header section
+          Container(
+            color: const Color(0xFF4DB6AC),
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                IconButton(
+                  onPressed: () => _tabController.animateTo(0),
+                  icon: const Icon(Icons.arrow_back, color: Colors.white),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _selectedInventoryForDetails!.itemName,
+                    style: GoogleFonts.roboto(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          // Skeleton loading
+          Expanded(
+            child: buildIndividualItemSkeletonList(itemCount: 10),
+          ),
+        ],
       );
     }
 
     if (_individualErrorMessage != null && _individualItems.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.error_outline, size: 64, color: const Color(0xFFFFA726)),
-            const SizedBox(height: 16),
-            Text(
-              'Error loading individual items',
-              style: GoogleFonts.roboto(fontSize: 18, fontWeight: FontWeight.w600),
+      return Column(
+        children: [
+          // Header section
+          Container(
+            color: const Color(0xFF4DB6AC),
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                IconButton(
+                  onPressed: () => _tabController.animateTo(0),
+                  icon: const Icon(Icons.arrow_back, color: Colors.white),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _selectedInventoryForDetails!.itemName,
+                    style: GoogleFonts.roboto(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 8),
-            Text(
-              _individualErrorMessage!,
-              style: GoogleFonts.roboto(color: const Color(0xFF0D47A1)),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 16),
-            ElevatedButton.icon(
-              onPressed: () => _fetchIndividualItems(refresh: true),
-              icon: const Icon(Icons.refresh),
-              label: const Text('Retry'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF4DB6AC),
-                foregroundColor: Colors.white,
+          ),
+          // Error content
+          Expanded(
+            child: Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.error_outline, size: 64, color: const Color(0xFFFFA726)),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Error loading individual items',
+                    style: GoogleFonts.roboto(fontSize: 18, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _individualErrorMessage!,
+                    style: GoogleFonts.roboto(color: const Color(0xFF0D47A1)),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 16),
+                  ElevatedButton.icon(
+                    onPressed: () => _fetchIndividualItems(refresh: true),
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Retry'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF4DB6AC),
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       );
     }
 
     if (_filteredIndividualItems.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.qr_code_scanner_outlined, size: 64, color: const Color(0xFF4DB6AC)),
-            const SizedBox(height: 16),
-            Text(
-              'No individual items found',
-              style: GoogleFonts.roboto(fontSize: 18, fontWeight: FontWeight.w600),
+      return Column(
+        children: [
+          // Header section
+          Container(
+            color: const Color(0xFF4DB6AC),
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                IconButton(
+                  onPressed: () => _tabController.animateTo(0),
+                  icon: const Icon(Icons.arrow_back, color: Colors.white),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _selectedInventoryForDetails!.itemName,
+                    style: GoogleFonts.roboto(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 8),
-            Text(
-              _selectedInventoryForDetails != null
-                  ? 'No individual items for "${_selectedInventoryForDetails!.itemName}"'
-                  : 'Try adjusting your search or filters',
-              style: GoogleFonts.roboto(color: const Color(0xFF0D47A1)),
-              textAlign: TextAlign.center,
+          ),
+          // Empty state content
+          Expanded(
+            child: Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.qr_code_scanner_outlined, size: 64, color: const Color(0xFF4DB6AC)),
+                  const SizedBox(height: 16),
+                  Text(
+                    'No individual items found',
+                    style: GoogleFonts.roboto(fontSize: 18, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _selectedInventoryForDetails != null
+                        ? 'No individual items for "${_selectedInventoryForDetails!.itemName}"'
+                        : 'Try adjusting your search or filters',
+                    style: GoogleFonts.roboto(color: const Color(0xFF0D47A1)),
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              ),
             ),
-          ],
-        ),
+          ),
+        ],
       );
     }
 
     return Column(
       children: [
-        // Selected inventory header
+        // Header section (matches Stock Overview styling)
         Container(
           color: const Color(0xFF4DB6AC),
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           child: Row(
             children: [
               IconButton(
@@ -1220,40 +1853,14 @@ class _InventoryPageState extends State<InventoryPage> with SingleTickerProvider
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Individual Items',
-                      style: GoogleFonts.roboto(
-                        fontSize: 12,
-                        color: Colors.white.withValues(alpha: 0.8),
-                      ),
-                    ),
-                    Text(
-                      _selectedInventoryForDetails!.itemName,
-                      style: GoogleFonts.roboto(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ],
+                child: Text(
+                  _selectedInventoryForDetails!.itemName,
+                  style: GoogleFonts.roboto(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                  ),
                 ),
-              ),
-              // View toggle button
-              IconButton(
-                onPressed: () {
-                  setState(() {
-                    _isIndividualCardView = !_isIndividualCardView;
-                  });
-                },
-                icon: Icon(
-                  _isIndividualCardView ? Icons.table_rows : Icons.grid_view,
-                  color: Colors.white,
-                  size: 24,
-                ),
-                tooltip: 'Toggle View',
               ),
             ],
           ),
@@ -1268,7 +1875,9 @@ class _InventoryPageState extends State<InventoryPage> with SingleTickerProvider
                 if (index >= _filteredIndividualItems.length) {
                   // Load more indicator
                   if (!_isIndividualLoading) {
-                    _fetchIndividualItems();
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      _fetchIndividualItems();
+                    });
                   }
                   return const Padding(
                     padding: EdgeInsets.all(16),
@@ -1277,9 +1886,8 @@ class _InventoryPageState extends State<InventoryPage> with SingleTickerProvider
                 }
 
                 final item = _filteredIndividualItems[index];
-                return _isIndividualCardView 
-                    ? _buildIndividualItemCard(item)
-                    : _buildIndividualItemRow(item);
+                final isHighlighted = _highlightedItem != null && item.id == _highlightedItem!.id;
+                return _buildIndividualItemCard(item, isHighlighted: isHighlighted);
               },
             ),
           ),

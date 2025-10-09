@@ -3,6 +3,12 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'config/supabase_config.dart';
 import 'pages/inventory_page.dart';
+import 'pages/shipments_page.dart';
+import 'pages/home_page.dart';
+import 'pages/notifications_page.dart';
+import 'pages/settings_page.dart';
+import 'models/inventory_item_detail.dart';
+import 'models/location.dart';
 
 
 Future<void> main() async {
@@ -192,22 +198,40 @@ class _LoginScreenState extends State<LoginScreen> {
 }
 
 class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key});
+  final int? initialTab;
+  final InventoryItemDetail? highlightedItem;
+  final Location? highlightedLocation;
+  
+  const MyHomePage({
+    super.key,
+    this.initialTab,
+    this.highlightedItem,
+    this.highlightedLocation,
+  });
 
   @override
   State<MyHomePage> createState() => _MyHomePageState();
 }
 
 class _MyHomePageState extends State<MyHomePage> {
-  int _selectedIndex = 2;
+  late int _selectedIndex;
+  late List<Widget> _pages;
 
-  final List<Widget> _pages = const [
-    ItemEditingScreen(),
-    InventoryPage(),
-    QRScannerScreen(),
-    NotificationsScreen(),
-    SettingsScreen(),
-  ];
+  @override
+  void initState() {
+    super.initState();
+    _selectedIndex = widget.initialTab ?? 2;
+    _pages = [
+      const ShipmentsPage(),
+      InventoryPage(
+        highlightedItem: widget.highlightedItem,
+        highlightedLocation: widget.highlightedLocation,
+      ),
+      const HomePage(),
+      const NotificationsPage(),
+      const SettingsPage(),
+    ];
+  }
 
   void _onItemTapped(int index) {
     setState(() {
@@ -358,7 +382,6 @@ class QRScannerScreen extends StatefulWidget {
 class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProviderStateMixin {
   MobileScannerController? _scannerController;
   bool _isScannerActive = false;
-  String? _scannedCode;
   bool _isProcessing = false;
   late AnimationController _animationController;
 
@@ -390,7 +413,6 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
       if (mounted) {
         setState(() {
           _isScannerActive = true;
-          _scannedCode = null;
           _isProcessing = false;
         });
         
@@ -415,13 +437,12 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
     if (mounted) {
       setState(() {
         _isScannerActive = false;
-        _scannedCode = null;
         _isProcessing = false;
       });
     }
   }
 
-  void _onBarcodeDetected(BarcodeCapture capture) {
+  void _onBarcodeDetected(BarcodeCapture capture) async {
     final List<Barcode> barcodes = capture.barcodes;
     
     if (barcodes.isNotEmpty && !_isProcessing) {
@@ -440,18 +461,63 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
         _animationController.reset();
         _animationController.repeat();
         
-        // Simulate processing time and then show result
-        Future.delayed(const Duration(milliseconds: 1200), () {
+        try {
+          // First check if the QR code belongs to a location
+          final locationResponse = await SupabaseConfig.client
+              .from('locations')
+              .select('*')
+              .eq('qr_code', code)
+              .maybeSingle();
+          
+          if (locationResponse != null) {
+            // Location QR code found - navigate to Stock Overview
+            if (mounted) {
+              setState(() {
+                _isProcessing = false;
+              });
+            }
+            
+            _animationController.stop();
+            _scannerController?.stop();
+            
+            final location = Location.fromJson(locationResponse);
+            _showLocationDetailsDialog(location);
+            return;
+          }
+          
+          // If not a location QR code, check for individual items
+          final response = await SupabaseConfig.client
+              .from('inventory_items')
+              .select('''
+                *,
+                inventory(item_name, inventory_number)
+              ''')
+              .or('barcode.eq.$code,qr_code.eq.$code')
+              .single();
+          
+          final item = InventoryItemDetail.fromJson(response);
+          
           if (mounted) {
             setState(() {
-              _scannedCode = code;
               _isProcessing = false;
             });
           }
           
           _animationController.stop();
           _scannerController?.stop();
-        });
+          
+          // Individual item found - show details popup
+          _showItemDetailsDialog(item);
+        } catch (e) {
+          if (mounted) {
+            setState(() {
+              _isProcessing = false;
+            });
+          }
+          _animationController.stop();
+          // Item not found - show not recognized popup
+          _showNotRecognizedDialog(code);
+        }
       }
     }
   }
@@ -459,12 +525,404 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
   void _restartScan() {
     if (mounted) {
       setState(() {
-        _scannedCode = null;
         _isProcessing = false;
       });
     }
     _animationController.reset();
     _scannerController?.start();
+  }
+
+  void _showNotRecognizedDialog(String code) {
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              Icon(Icons.search_off, color: Colors.grey[600], size: 24),
+              const SizedBox(width: 12),
+              Text(
+                'Not Recognised',
+                style: GoogleFonts.roboto(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.grey[800],
+                ),
+              ),
+            ],
+          ),
+          content: Text(
+            'The scanned code was not found in the inventory database.',
+            style: GoogleFonts.roboto(
+              fontSize: 14,
+              color: Colors.grey[600],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+                _restartScan();
+              },
+              child: Text(
+                'Scan Again',
+                style: GoogleFonts.roboto(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(
+                'Close',
+                style: GoogleFonts.roboto(
+                  color: Colors.grey[600],
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  void _showItemDetailsDialog(InventoryItemDetail item) {
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return Dialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          child: Container(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Header
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF4DB6AC).withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Icon(
+                        Icons.inventory_2,
+                        color: const Color(0xFF4DB6AC),
+                        size: 24,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        'Item Found',
+                        style: GoogleFonts.roboto(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF0D47A1),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                
+                // Item details card
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.grey[50],
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.grey[200]!),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item.itemName ?? 'Unknown Item',
+                        style: GoogleFonts.roboto(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF0D47A1),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      if (item.inventoryNumber != null) ...[
+                        _buildDetailRow('Inventory #', item.inventoryNumber!),
+                      ],
+                      if (item.serialNumber != null) ...[
+                        _buildDetailRow('Serial Number', item.serialNumber!),
+                      ],
+                      if (item.qrCode != null) ...[
+                        _buildDetailRow('QR Code', item.qrCode!),
+                      ],
+                      if (item.barcode != null) ...[
+                        _buildDetailRow('Barcode', item.barcode!),
+                      ],
+                      _buildDetailRow('Status', item.status.displayName),
+                    ],
+                  ),
+                ),
+                
+                const SizedBox(height: 20),
+                
+                // Action buttons
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () {
+                          Navigator.of(context).pop();
+                          _restartScan();
+                        },
+                        style: OutlinedButton.styleFrom(
+                          side: BorderSide(color: const Color(0xFF4DB6AC)),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
+                        child: Text(
+                          'Scan Again',
+                          style: GoogleFonts.roboto(
+                            color: const Color(0xFF4DB6AC),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: ElevatedButton(
+                        onPressed: () {
+                          Navigator.of(context).pop();
+                          _navigateToIndividualItems(item);
+                        },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF4DB6AC),
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
+                        child: Text(
+                          'View Details',
+                          style: GoogleFonts.roboto(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildDetailRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 100,
+            child: Text(
+              label,
+              style: GoogleFonts.roboto(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: Colors.grey[600],
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: GoogleFonts.roboto(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: const Color(0xFF0D47A1),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _navigateToIndividualItems(InventoryItemDetail item) {
+    // Navigate to the inventory page and switch to Individual Items tab
+    // with this item highlighted
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(
+        builder: (context) => MyHomePage(
+          initialTab: 1, // Start on Inventory tab
+          highlightedItem: item,
+        ),
+      ),
+    );
+  }
+
+  void _showLocationDetailsDialog(Location location) {
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return Dialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          child: Container(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Header
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF4DB6AC).withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Icon(
+                        Icons.location_on,
+                        color: const Color(0xFF4DB6AC),
+                        size: 24,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        'Location Found',
+                        style: GoogleFonts.roboto(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF0D47A1),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                
+                // Location details card
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.grey[50],
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.grey[200]!),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        location.name,
+                        style: GoogleFonts.roboto(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF0D47A1),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      _buildDetailRow('QR Code', location.qrCode),
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF4DB6AC).withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          'This QR code represents a location with inventory items tracked by location.',
+                          style: GoogleFonts.roboto(
+                            fontSize: 12,
+                            color: const Color(0xFF0D47A1),
+                            fontStyle: FontStyle.italic,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                
+                const SizedBox(height: 20),
+                
+                // Action buttons
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () {
+                          Navigator.of(context).pop();
+                          _restartScan();
+                        },
+                        style: OutlinedButton.styleFrom(
+                          side: BorderSide(color: const Color(0xFF4DB6AC)),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
+                        child: Text(
+                          'Scan Again',
+                          style: GoogleFonts.roboto(
+                            color: const Color(0xFF4DB6AC),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: ElevatedButton(
+                        onPressed: () {
+                          Navigator.of(context).pop();
+                          _navigateToStockOverview(location);
+                        },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF4DB6AC),
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
+                        child: Text(
+                          'View Items',
+                          style: GoogleFonts.roboto(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _navigateToStockOverview(Location location) {
+    // Navigate to the inventory page and stay on Stock Overview tab
+    // with location filter applied
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(
+        builder: (context) => MyHomePage(
+          initialTab: 1, // Start on Inventory tab (Stock Overview)
+          highlightedLocation: location,
+        ),
+      ),
+    );
   }
 
   @override
@@ -536,7 +994,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
                               ),
                             ),
                           // Show ready status when not processing
-                          if (_isScannerActive && !_isProcessing && _scannedCode == null)
+                          if (_isScannerActive && !_isProcessing)
                             Positioned(
                               bottom: 10,
                               left: 0,
@@ -594,52 +1052,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
                       ),
               ),
             ),
-            
             const SizedBox(height: 32),
-            
-            // Show scanned result
-            if (_scannedCode != null)
-              Column(
-                children: [
-                  Text(
-                    'Code Found:',
-                    style: GoogleFonts.roboto(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      _scannedCode!,
-                      style: GoogleFonts.roboto(
-                        fontSize: 15,
-                        color: Colors.black87,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  ElevatedButton.icon(
-                    icon: const Icon(Icons.refresh),
-                    label: const Text('Scan Again'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Theme.of(context).colorScheme.primary,
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                    ),
-                    onPressed: _restartScan,
-                  ),
-                  const SizedBox(height: 32),
-                ],
-              ),
             
             // Camera control button
             Container(
