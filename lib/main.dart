@@ -657,36 +657,65 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
         return response;
       }
       
-      // Try to parse new format: inventory_id:item_id
+      // Try to parse new format: inventory_id:item_id or item_id:inventory_id
       if (code.contains(':')) {
         final parts = code.split(':');
         if (parts.length == 2) {
-          final inventoryId = parts[0];
-          final itemId = parts[1];
+          final firstPart = parts[0];
+          final secondPart = parts[1];
           
-          // Try as inventory item ID
+          // Try first part as item ID, second part as inventory ID
           response = await SupabaseConfig.client
               .from('inventory_items')
               .select('''
                 *,
                 inventory(item_name, inventory_number)
               ''')
-              .eq('id', itemId)
+              .eq('id', firstPart)
+              .eq('inventory_id', secondPart)
               .maybeSingle();
           
           if (response != null) {
             return response;
           }
           
-          // Try finding by inventory_id and any matching identifier
+          // Try second part as item ID, first part as inventory ID
           response = await SupabaseConfig.client
               .from('inventory_items')
               .select('''
                 *,
                 inventory(item_name, inventory_number)
               ''')
-              .eq('inventory_id', inventoryId)
-              .or('id.eq.$itemId,serial_number.eq.$itemId')
+              .eq('id', secondPart)
+              .eq('inventory_id', firstPart)
+              .maybeSingle();
+          
+          if (response != null) {
+            return response;
+          }
+          
+          // Try just the first part as item ID
+          response = await SupabaseConfig.client
+              .from('inventory_items')
+              .select('''
+                *,
+                inventory(item_name, inventory_number)
+              ''')
+              .eq('id', firstPart)
+              .maybeSingle();
+          
+          if (response != null) {
+            return response;
+          }
+          
+          // Try just the second part as item ID
+          response = await SupabaseConfig.client
+              .from('inventory_items')
+              .select('''
+                *,
+                inventory(item_name, inventory_number)
+              ''')
+              .eq('id', secondPart)
               .maybeSingle();
           
           if (response != null) {

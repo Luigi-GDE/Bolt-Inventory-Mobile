@@ -5,6 +5,7 @@ import '../models/shipment.dart';
 import '../models/shipment_item.dart';
 import '../models/inventory_item_detail.dart';
 import '../services/shipment_service.dart';
+import '../services/inventory_service.dart';
 import '../config/supabase_config.dart';
 import '../main.dart';
 import 'individual_item_selection_page.dart';
@@ -25,12 +26,19 @@ class ShipmentDetailPage extends StatefulWidget {
 
 class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
   final ShipmentService _shipmentService = ShipmentService();
+  final InventoryService _inventoryService = InventoryService();
   late Shipment _currentShipment;
   bool _isUpdating = false;
   
   // Individual item scanning state
   List<ShipmentItem> _shipmentItems = [];
+  final Set<String> _processedOriginalCodes = {}; // Track original scanned codes for duplicate detection
   MobileScannerController? _scannerController;
+  
+  // Bulk/Location tracking state
+  String? _inventoryTrackingType; // 'location' or 'per_item'
+  int _bulkProcessedQuantity = 0; // For location-based tracking
+  bool _isLoadingTrackingType = true;
 
   @override
   void initState() {
@@ -39,6 +47,37 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
     
     // Initialize shipment items
     _shipmentItems = List.from(_currentShipment.items);
+    
+    // Load inventory tracking type
+    _loadInventoryTrackingType();
+  }
+
+  // Load the tracking type for the inventory item
+  Future<void> _loadInventoryTrackingType() async {
+    try {
+      if (_currentShipment.inventoryId != null) {
+        final response = await SupabaseConfig.client
+            .from('inventory')
+            .select('tracking_type')
+            .eq('id', _currentShipment.inventoryId!)
+            .single();
+            
+        setState(() {
+          _inventoryTrackingType = response['tracking_type'] as String;
+          _isLoadingTrackingType = false;
+        });
+      } else {
+        setState(() {
+          _inventoryTrackingType = 'per_item'; // Default fallback
+          _isLoadingTrackingType = false;
+        });
+      }
+    } catch (e) {
+      setState(() {
+        _inventoryTrackingType = 'per_item'; // Default fallback
+        _isLoadingTrackingType = false;
+      });
+    }
   }
 
   @override
@@ -1362,6 +1401,71 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
     }
   }
 
+  // Remove a specific shipment item
+  void _removeShipmentItem(ShipmentItem item) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: Text(
+            'Remove Item',
+            style: GoogleFonts.roboto(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          content: Text(
+            'Remove this item from the shipment?',
+            style: GoogleFonts.roboto(
+              fontSize: 14,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: Text(
+                'Cancel',
+                style: GoogleFonts.roboto(
+                  color: Colors.grey[600],
+                ),
+              ),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF4DB6AC),
+                foregroundColor: Colors.white,
+              ),
+              child: Text(
+                'Remove',
+                style: GoogleFonts.roboto(),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+    
+    if (confirmed == true) {
+      setState(() {
+        _shipmentItems.remove(item);
+      });
+      
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Item removed from shipment',
+              style: GoogleFonts.roboto(color: Colors.white),
+            ),
+            backgroundColor: const Color(0xFF4DB6AC),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    }
+  }
+
   // ignore: unused_element
   void _showInventorySelectionDialog() {
     showDialog(
@@ -1566,35 +1670,69 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
     });
 
     try {
-      // Update shipment status to complete with auto-sync
-      await _shipmentService.updateShipmentStatusWithSync(_currentShipment.id, 'complete');
-      
-      // Items are already added to inventory_items table in _saveScannedItemsToDatabase()
-      // Auto-sync will handle quantity updates for per-item tracked inventories
-      
-      setState(() {
-        _currentShipment = _currentShipment.copyWith(
-          status: 'complete',
-          items: _shipmentItems,
-          processedQuantity: _shipmentItems.length,
-        );
-        _isUpdating = false;
-      });
+      // Handle different tracking types
+      if (_inventoryTrackingType == 'location') {
+        // For location-based tracking, update the inventory quantity directly
+        if (_bulkProcessedQuantity > 0 && _currentShipment.inventoryId != null) {
+          await _inventoryService.updateInventoryStock(
+            inventoryId: _currentShipment.inventoryId!,
+            quantityChange: _bulkProcessedQuantity,
+            operation: 'add',
+          );
+        }
+        
+        // Update shipment status to complete with auto-sync
+        await _shipmentService.updateShipmentStatusWithSync(_currentShipment.id, 'complete');
+        
+        setState(() {
+          _currentShipment = _currentShipment.copyWith(
+            status: 'complete',
+            processedQuantity: _bulkProcessedQuantity,
+          );
+          _isUpdating = false;
+        });
+
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Shipment completed and $_bulkProcessedQuantity items added to inventory',
+                style: GoogleFonts.roboto(color: Colors.white),
+              ),
+              backgroundColor: const Color(0xFF4DB6AC),
+              duration: const Duration(seconds: 3),
+            ),
+          );
+        }
+      } else {
+        // For per-item tracking, items are already added to inventory_items table
+        // Update shipment status to complete with auto-sync
+        await _shipmentService.updateShipmentStatusWithSync(_currentShipment.id, 'complete');
+        
+        setState(() {
+          _currentShipment = _currentShipment.copyWith(
+            status: 'complete',
+            items: _shipmentItems,
+            processedQuantity: _shipmentItems.length,
+          );
+          _isUpdating = false;
+        });
+
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Shipment completed and ${_shipmentItems.length} items added to inventory',
+                style: GoogleFonts.roboto(color: Colors.white),
+              ),
+              backgroundColor: const Color(0xFF4DB6AC),
+              duration: const Duration(seconds: 3),
+            ),
+          );
+        }
+      }
 
       widget.onShipmentUpdated?.call();
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Shipment completed and ${_shipmentItems.length} items added to inventory',
-              style: GoogleFonts.roboto(color: Colors.white),
-            ),
-            backgroundColor: const Color(0xFF4DB6AC),
-            duration: const Duration(seconds: 3),
-          ),
-        );
-      }
     } catch (e) {
       setState(() {
         _isUpdating = false;
@@ -1607,7 +1745,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
               'Failed to complete shipment: $e',
               style: GoogleFonts.roboto(color: Colors.white),
             ),
-            backgroundColor: Colors.red,
+            backgroundColor: const Color(0xFFFFA726),
             duration: const Duration(seconds: 3),
           ),
         );
@@ -1782,6 +1920,247 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
 
   String _formatDate(DateTime date) {
     return '${date.day}/${date.month}/${date.year} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
+  }
+
+  // Simple bulk add method with confirmation
+  void _addBulkItem() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: Text(
+            'Add Item',
+            style: GoogleFonts.roboto(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          content: Text(
+            'Add one item to the shipment?',
+            style: GoogleFonts.roboto(
+              fontSize: 14,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: Text(
+                'Cancel',
+                style: GoogleFonts.roboto(
+                  color: Colors.grey[600],
+                ),
+              ),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF4DB6AC),
+                foregroundColor: Colors.white,
+              ),
+              child: Text(
+                'Add',
+                style: GoogleFonts.roboto(),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+    
+    if (confirmed == true) {
+      setState(() {
+        _bulkProcessedQuantity++;
+      });
+    }
+  }
+
+  // Bulk remove method with confirmation
+  void _removeBulkItem() async {
+    if (_bulkProcessedQuantity <= 0) return;
+    
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: Text(
+            'Remove Item',
+            style: GoogleFonts.roboto(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          content: Text(
+            'Remove one item from the shipment?',
+            style: GoogleFonts.roboto(
+              fontSize: 14,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: Text(
+                'Cancel',
+                style: GoogleFonts.roboto(
+                  color: Colors.grey[600],
+                ),
+              ),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFFFA726),
+                foregroundColor: Colors.white,
+              ),
+              child: Text(
+                'Remove',
+                style: GoogleFonts.roboto(),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+    
+    if (confirmed == true) {
+      setState(() {
+        _bulkProcessedQuantity--;
+      });
+    }
+  }
+
+  // Bulk add multiple items method
+  void _showBulkAddDialog() async {
+    final TextEditingController quantityController = TextEditingController();
+    final int remainingItems = _currentShipment.quantity - _bulkProcessedQuantity;
+    
+    if (remainingItems <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Shipment is already complete!'),
+          backgroundColor: Color(0xFFFFA726),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+
+    final result = await showDialog<int>(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: Text(
+            'Bulk Add Items',
+            style: GoogleFonts.roboto(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'How many items would you like to add?',
+                style: GoogleFonts.roboto(fontSize: 14),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Remaining: $remainingItems items',
+                style: GoogleFonts.roboto(
+                  fontSize: 12,
+                  color: Colors.grey[600],
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: quantityController,
+                keyboardType: TextInputType.number,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: 'Quantity',
+                  hintText: 'Enter quantity (1-$remainingItems)',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: const BorderSide(color: Color(0xFF4DB6AC)),
+                  ),
+                ),
+                onSubmitted: (value) {
+                  final quantity = int.tryParse(value);
+                  if (quantity != null && quantity > 0 && quantity <= remainingItems) {
+                    Navigator.of(context).pop(quantity);
+                  }
+                },
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(null),
+              child: Text(
+                'Cancel',
+                style: GoogleFonts.roboto(
+                  color: Colors.grey[600],
+                ),
+              ),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                final quantity = int.tryParse(quantityController.text);
+                if (quantity == null || quantity <= 0) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Please enter a valid quantity'),
+                      backgroundColor: Color(0xFFFFA726),
+                    ),
+                  );
+                  return;
+                }
+                if (quantity > remainingItems) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Cannot add more than $remainingItems items'),
+                      backgroundColor: const Color(0xFFFFA726),
+                    ),
+                  );
+                  return;
+                }
+                Navigator.of(context).pop(quantity);
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF4DB6AC),
+                foregroundColor: Colors.white,
+              ),
+              child: Text(
+                'Add Items',
+                style: GoogleFonts.roboto(),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (result != null && result > 0) {
+      setState(() {
+        _bulkProcessedQuantity += result;
+        // Ensure we don't exceed the shipment quantity
+        if (_bulkProcessedQuantity > _currentShipment.quantity) {
+          _bulkProcessedQuantity = _currentShipment.quantity;
+        }
+      });
+      
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Added $result items to shipment'),
+          backgroundColor: const Color(0xFF4DB6AC),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
   }
 
   @override
@@ -2175,7 +2554,11 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                             const SizedBox(width: 12),
                             Expanded(
                               child: Text(
-                                'Process Individual Items',
+                                _isLoadingTrackingType 
+                                    ? 'Loading...'
+                                    : _inventoryTrackingType == 'location'
+                                        ? 'Process Bulk Items'
+                                        : 'Process Individual Items',
                                 style: GoogleFonts.roboto(
                                   fontSize: 18,
                                   fontWeight: FontWeight.w600,
@@ -2186,17 +2569,23 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                               decoration: BoxDecoration(
-                                color: _shipmentItems.length == _currentShipment.quantity 
+                                color: (_inventoryTrackingType == 'location' 
+                                    ? _bulkProcessedQuantity == _currentShipment.quantity
+                                    : _shipmentItems.length == _currentShipment.quantity)
                                     ? Color(0xFF4DB6AC).withValues(alpha: 0.1)
                                     : const Color(0xFFFFA726).withValues(alpha: 0.1),
                                 borderRadius: BorderRadius.circular(12),
                               ),
                               child: Text(
-                                '${_shipmentItems.length}/${_currentShipment.quantity}',
+                                _inventoryTrackingType == 'location' 
+                                    ? '$_bulkProcessedQuantity/${_currentShipment.quantity}'
+                                    : '${_shipmentItems.length}/${_currentShipment.quantity}',
                                 style: GoogleFonts.roboto(
                                   fontSize: 12,
                                   fontWeight: FontWeight.bold,
-                                  color: _shipmentItems.length == _currentShipment.quantity 
+                                  color: (_inventoryTrackingType == 'location' 
+                                      ? _bulkProcessedQuantity == _currentShipment.quantity
+                                      : _shipmentItems.length == _currentShipment.quantity)
                                       ? Color(0xFF4DB6AC)
                                       : const Color(0xFFFFA726),
                                 ),
@@ -2207,13 +2596,56 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                         
                         const SizedBox(height: 16),
                         
-                        // Action Buttons
+                        // Complete Shipment Button (for bulk mode when all items are processed)
+                        if (_inventoryTrackingType == 'location' && _bulkProcessedQuantity == _currentShipment.quantity) ...[
+                          SizedBox(
+                            width: double.infinity,
+                            child: ElevatedButton.icon(
+                              onPressed: _isUpdating ? null : _completeIncomingShipment,
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFF4DB6AC),
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(vertical: 16),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                elevation: 2,
+                              ),
+                              icon: _isUpdating 
+                                  ? const SizedBox(
+                                      width: 20,
+                                      height: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                                      ),
+                                    )
+                                  : const Icon(Icons.check_circle, size: 20),
+                              label: Text(
+                                _isUpdating ? 'Completing...' : 'Complete Shipment',
+                                style: GoogleFonts.roboto(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                        ],
+                        
+                        // Action Buttons (hide when shipment is complete)
+                        if (!(_inventoryTrackingType == 'location' && _bulkProcessedQuantity == _currentShipment.quantity) &&
+                            !(_inventoryTrackingType == 'per_item' && _shipmentItems.length == _currentShipment.quantity))
                         Row(
                           children: [
                             // Scan Items Button
                             Expanded(
                               child: ElevatedButton.icon(
-                                onPressed: _isUpdating ? null : _startIncomingItemScanning,
+                                onPressed: _isUpdating 
+                                    ? null 
+                                    : _inventoryTrackingType == 'location'
+                                        ? _addBulkItem
+                                        : _startIncomingItemScanning,
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: const Color(0xFF4DB6AC),
                                   foregroundColor: Colors.white,
@@ -2222,9 +2654,16 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                                     borderRadius: BorderRadius.circular(8),
                                   ),
                                 ),
-                                icon: const Icon(Icons.qr_code_scanner, size: 18),
+                                icon: Icon(
+                                  _inventoryTrackingType == 'location' 
+                                      ? Icons.add 
+                                      : Icons.qr_code_scanner, 
+                                  size: 18
+                                ),
                                 label: Text(
-                                  'Scan Items',
+                                  _inventoryTrackingType == 'location'
+                                      ? 'Add Item'
+                                      : 'Scan Items',
                                   style: GoogleFonts.roboto(
                                     fontSize: 14,
                                     fontWeight: FontWeight.w600,
@@ -2235,10 +2674,14 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                             
                             const SizedBox(width: 12),
                             
-                            // Add Manually Button
+                            // Add Manually Button (for individual items) / Bulk Add Button (for location-based)
                             Expanded(
                               child: OutlinedButton.icon(
-                                onPressed: _isUpdating ? null : _addIncomingManualItem,
+                                onPressed: _isUpdating 
+                                    ? null 
+                                    : _inventoryTrackingType == 'location'
+                                        ? _showBulkAddDialog
+                                        : _addIncomingManualItem,
                                 style: OutlinedButton.styleFrom(
                                   side: const BorderSide(color: Color(0xFF4DB6AC)),
                                   padding: const EdgeInsets.symmetric(vertical: 12),
@@ -2246,9 +2689,17 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                                     borderRadius: BorderRadius.circular(8),
                                   ),
                                 ),
-                                icon: const Icon(Icons.add, size: 18, color: Color(0xFF4DB6AC)),
+                                icon: Icon(
+                                  _inventoryTrackingType == 'location'
+                                      ? Icons.add_box
+                                      : Icons.add, 
+                                  size: 18, 
+                                  color: Color(0xFF4DB6AC)
+                                ),
                                 label: Text(
-                                  'Add Manually',
+                                  _inventoryTrackingType == 'location'
+                                      ? 'Bulk Add'
+                                      : 'Add Manually',
                                   style: GoogleFonts.roboto(
                                     fontSize: 14,
                                     fontWeight: FontWeight.w600,
@@ -2259,6 +2710,84 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                             ),
                           ],
                         ),
+                        
+                        // Progress Bar (only for bulk mode and not complete)
+                        if (_inventoryTrackingType == 'location' && _bulkProcessedQuantity < _currentShipment.quantity) ...[
+                          const SizedBox(height: 12),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(
+                                      'Progress',
+                                      style: GoogleFonts.roboto(
+                                        fontSize: 12,
+                                        color: Colors.grey[600],
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                    Text(
+                                      '$_bulkProcessedQuantity/${_currentShipment.quantity} items',
+                                      style: GoogleFonts.roboto(
+                                        fontSize: 12,
+                                        color: Colors.grey[600],
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(4),
+                                  child: LinearProgressIndicator(
+                                    value: _currentShipment.quantity > 0 
+                                        ? _bulkProcessedQuantity / _currentShipment.quantity 
+                                        : 0.0,
+                                    backgroundColor: Colors.grey[200],
+                                    valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF4DB6AC)),
+                                    minHeight: 6,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          
+                          // Remove Item Button (below progress bar)
+                          if (_bulkProcessedQuantity > 0) ...[
+                            const SizedBox(height: 12),
+                            SizedBox(
+                              width: double.infinity,
+                              child: OutlinedButton.icon(
+                                onPressed: _isUpdating ? null : _removeBulkItem,
+                                style: OutlinedButton.styleFrom(
+                                  side: const BorderSide(color: Color(0xFFFFA726)),
+                                  padding: const EdgeInsets.symmetric(vertical: 12),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                                icon: const Icon(
+                                  Icons.remove, 
+                                  size: 18, 
+                                  color: Color(0xFFFFA726)
+                                ),
+                                label: Text(
+                                  'Remove Item',
+                                  style: GoogleFonts.roboto(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    color: const Color(0xFFFFA726),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                         
                         // Items List
                         if (_shipmentItems.isNotEmpty) ...[
@@ -2439,13 +2968,12 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                   ),
                 ),
               ] else if (_currentShipment.status == 'preparing') ...[
-                // Items to Ship Card
+                // Item Processing Card for outgoing shipments in preparing status
                 Container(
                   width: double.infinity,
-                  padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
                     color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(16),
                     border: Border.all(
                       color: const Color(0xFF4DB6AC).withValues(alpha: 0.3),
                       width: 1.5,
@@ -2453,228 +2981,274 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                     boxShadow: [
                       BoxShadow(
                         color: Colors.black.withValues(alpha: 0.05),
-                        blurRadius: 8,
-                        offset: const Offset(0, 2),
+                        blurRadius: 12,
+                        offset: const Offset(0, 4),
                       ),
                     ],
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Card Header
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.inventory_2_outlined,
-                            color: const Color(0xFF4DB6AC),
-                            size: 24,
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
-                              'Items to Ship',
-                              style: GoogleFonts.roboto(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w600,
-                                color: const Color(0xFF0D47A1),
-                              ),
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: _shipmentItems.length == _currentShipment.quantity 
-                                  ? Color(0xFF4DB6AC).withValues(alpha: 0.1)
-                                  : const Color(0xFFFFA726).withValues(alpha: 0.1),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Text(
-                              '${_shipmentItems.length}/${_currentShipment.quantity}',
-                              style: GoogleFonts.roboto(
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                                color: _shipmentItems.length == _currentShipment.quantity 
-                                    ? Color(0xFF4DB6AC)
-                                    : const Color(0xFFFFA726),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      
-                      const SizedBox(height: 12),
-                      
-                      // Item Details
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: Colors.grey.shade50,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                  child: Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // Header
+                        Row(
                           children: [
-                            Text(
-                              'Inventory Item: ${_currentShipment.itemName ?? 'Unknown Item'}',
-                              style: GoogleFonts.roboto(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                                color: const Color(0xFF0D47A1),
+                            Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF4DB6AC).withValues(alpha: 0.1),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Icon(
+                                Icons.local_shipping,
+                                color: const Color(0xFF4DB6AC),
+                                size: 24,
                               ),
                             ),
-                            const SizedBox(height: 4),
-                            Text(
-                              'Required Quantity: ${_currentShipment.quantity}',
-                              style: GoogleFonts.roboto(
-                                fontSize: 13,
-                                color: Colors.grey.shade600,
-                              ),
-                            ),
-                            if (_shipmentItems.isNotEmpty) ...[
-                              const SizedBox(height: 8),
-                              Text(
-                                'Selected Items:',
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                'Process Individual Items',
                                 style: GoogleFonts.roboto(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w500,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w600,
                                   color: const Color(0xFF0D47A1),
                                 ),
                               ),
-                              const SizedBox(height: 4),
-                              ...(_shipmentItems.take(3).map((item) => Padding(
-                                padding: const EdgeInsets.only(left: 8, top: 2),
-                                child: Row(
-                                  children: [
-                                    Icon(
-                                      Icons.check_circle,
-                                      size: 14,
-                                      color: Color(0xFF4DB6AC),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Expanded(
-                                      child: Text(
-                                        item.serialNumber ?? 'Item ${item.inventoryItemId?.substring(0, 8) ?? 'Unknown'}...',
-                                        style: GoogleFonts.roboto(
-                                          fontSize: 12,
-                                          color: Colors.grey.shade700,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: _shipmentItems.length == _currentShipment.quantity
+                                    ? Color(0xFF4DB6AC).withValues(alpha: 0.1)
+                                    : const Color(0xFFFFA726).withValues(alpha: 0.1),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Text(
+                                '${_shipmentItems.length}/${_currentShipment.quantity}',
+                                style: GoogleFonts.roboto(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  color: _shipmentItems.length == _currentShipment.quantity
+                                      ? Color(0xFF4DB6AC)
+                                      : const Color(0xFFFFA726),
                                 ),
-                              ))),
-                              if (_shipmentItems.length > 3) ...[
-                                Padding(
-                                  padding: const EdgeInsets.only(left: 8, top: 2),
-                                  child: Text(
-                                    '... and ${_shipmentItems.length - 3} more',
-                                    style: GoogleFonts.roboto(
-                                      fontSize: 12,
-                                      color: Colors.grey.shade600,
-                                      fontStyle: FontStyle.italic,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ],
+                              ),
+                            ),
                           ],
                         ),
-                      ),
-                      
-                      const SizedBox(height: 16),
-                      
-                      // Action Buttons
-                      Row(
-                        children: [
-                          // Manual Selection Button
-                          Expanded(
+                        
+                        const SizedBox(height: 16),
+                        
+                        // Complete Shipment Button (when all items are selected)
+                        if (_shipmentItems.length == _currentShipment.quantity) ...[
+                          SizedBox(
+                            width: double.infinity,
                             child: ElevatedButton.icon(
-                              onPressed: _isUpdating ? null : _navigateToManualSelection,
+                              onPressed: _isUpdating ? null : _completeOutgoingShipment,
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: const Color(0xFF4DB6AC),
                                 foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(vertical: 12),
+                                padding: const EdgeInsets.symmetric(vertical: 16),
                                 shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(8),
+                                  borderRadius: BorderRadius.circular(12),
                                 ),
+                                elevation: 2,
                               ),
-                              icon: const Icon(Icons.touch_app, size: 18),
+                              icon: _isUpdating 
+                                  ? const SizedBox(
+                                      width: 20,
+                                      height: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                                      ),
+                                    )
+                                  : const Icon(Icons.check_circle, size: 20),
                               label: Text(
-                                'Add Manually',
+                                _isUpdating ? 'Completing...' : 'Complete Shipment',
                                 style: GoogleFonts.roboto(
-                                  fontSize: 14,
+                                  fontSize: 16,
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
                             ),
                           ),
-                          
-                          const SizedBox(width: 12),
-                          
-                          // Scan Items Button
-                          Expanded(
-                            child: ElevatedButton.icon(
-                              onPressed: _isUpdating ? null : _navigateToScanner,
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.orange,
-                                foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(vertical: 12),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(8),
+                          const SizedBox(height: 16),
+                        ],
+                        
+                        // Action Buttons (hide when shipment is complete)
+                        if (_shipmentItems.length < _currentShipment.quantity)
+                        Row(
+                          children: [
+                            // Scan Items Button
+                            Expanded(
+                              child: ElevatedButton.icon(
+                                onPressed: _isUpdating ? null : _navigateToScanner,
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF4DB6AC),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(vertical: 12),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                                icon: const Icon(Icons.qr_code_scanner, size: 18),
+                                label: Text(
+                                  'Scan Items',
+                                  style: GoogleFonts.roboto(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                               ),
-                              icon: const Icon(Icons.qr_code_scanner, size: 18),
-                              label: Text(
-                                'Scan Items',
-                                style: GoogleFonts.roboto(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
+                            ),
+                            
+                            const SizedBox(width: 12),
+                            
+                            // Add Manually Button
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _isUpdating ? null : _navigateToManualSelection,
+                                style: OutlinedButton.styleFrom(
+                                  side: const BorderSide(color: Color(0xFF4DB6AC)),
+                                  padding: const EdgeInsets.symmetric(vertical: 12),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                                icon: Icon(
+                                  Icons.add, 
+                                  size: 18, 
+                                  color: Color(0xFF4DB6AC)
+                                ),
+                                label: Text(
+                                  'Add Manually',
+                                  style: GoogleFonts.roboto(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    color: const Color(0xFF4DB6AC),
+                                  ),
                                 ),
                               ),
+                            ),
+                          ],
+                        ),
+                        
+                        // Items List
+                        if (_shipmentItems.isNotEmpty) ...[
+                          const SizedBox(height: 16),
+                          Container(
+                            decoration: BoxDecoration(
+                              color: Colors.grey[50],
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: Colors.grey[200]!),
+                            ),
+                            child: Column(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF4DB6AC).withValues(alpha: 0.1),
+                                    borderRadius: const BorderRadius.only(
+                                      topLeft: Radius.circular(8),
+                                      topRight: Radius.circular(8),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.list_alt,
+                                        color: const Color(0xFF4DB6AC),
+                                        size: 16,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        'Selected Items',
+                                        style: GoogleFonts.roboto(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w600,
+                                          color: const Color(0xFF0D47A1),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                ListView.separated(
+                                  shrinkWrap: true,
+                                  physics: const NeverScrollableScrollPhysics(),
+                                  itemCount: _shipmentItems.length,
+                                  separatorBuilder: (context, index) => Divider(
+                                    height: 1,
+                                    color: Colors.grey[200],
+                                  ),
+                                  itemBuilder: (context, index) {
+                                    final item = _shipmentItems[index];
+                                    return Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                      child: Row(
+                                        children: [
+                                          Container(
+                                            width: 8,
+                                            height: 8,
+                                            decoration: const BoxDecoration(
+                                              color: Color(0xFF4DB6AC),
+                                              shape: BoxShape.circle,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 12),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  item.serialNumber ?? 'Item ${item.inventoryItemId?.substring(0, 8) ?? 'Unknown'}...',
+                                                  style: GoogleFonts.roboto(
+                                                    fontSize: 13,
+                                                    fontWeight: FontWeight.w500,
+                                                    color: const Color(0xFF0D47A1),
+                                                  ),
+                                                ),
+                                                if (item.inventoryItemId != null) ...[
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    'ID: ${item.inventoryItemId!.substring(0, 8)}...',
+                                                    style: GoogleFonts.roboto(
+                                                      fontSize: 11,
+                                                      color: Colors.grey[600],
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                          ),
+                                          IconButton(
+                                            onPressed: () => _removeShipmentItem(item),
+                                            icon: const Icon(
+                                              Icons.delete_outline,
+                                              color: Color(0xFFFFA726),
+                                              size: 18,
+                                            ),
+                                            padding: EdgeInsets.zero,
+                                            constraints: const BoxConstraints(
+                                              minWidth: 32,
+                                              minHeight: 32,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ],
                             ),
                           ),
                         ],
-                      ),
-                    ],
-                  ),
-                ),
-                
-                // Show Ship Items button if all items are selected
-                if (_shipmentItems.length == _currentShipment.quantity) ...[
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton.icon(
-                      onPressed: _isUpdating ? null : _completeOutgoingShipment,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.orange,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 16),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        elevation: 2,
-                      ),
-                      icon: _isUpdating 
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                              ),
-                            )
-                          : const Icon(Icons.local_shipping, size: 20),
-                      label: Text(
-                        _isUpdating ? 'Shipping...' : 'Ship Items',
-                        style: GoogleFonts.roboto(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
+                      ],
                     ),
                   ),
-                ],
+                ),
               ] else if (_currentShipment.status == 'in_transit') ...[
                 // Complete Delivery Button
                 SizedBox(
