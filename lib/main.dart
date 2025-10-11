@@ -7,9 +7,10 @@ import 'pages/shipments_page.dart';
 import 'pages/home_page.dart';
 import 'pages/notifications_page.dart';
 import 'pages/settings_page.dart';
+import 'pages/splash_page.dart';
 import 'models/inventory_item_detail.dart';
 import 'models/location.dart';
-
+import 'widgets/no_overscroll_behavior.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -50,149 +51,7 @@ class MyApp extends StatelessWidget {
           ),
         ),
       ),
-      home: const SplashScreen(),
-    );
-  }
-}
-
-// Splash Screen
-class SplashScreen extends StatefulWidget {
-  const SplashScreen({super.key});
-  @override
-  State<SplashScreen> createState() => _SplashScreenState();
-}
-
-class _SplashScreenState extends State<SplashScreen> {
-  @override
-  void initState() {
-    super.initState();
-    Future.delayed(const Duration(seconds: 2), () {
-      if (!mounted) return;
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => const LoginScreen()),
-      );
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.white,
-      body: Center(
-        child: Container(
-          width: 160, // Increased size
-          height: 160,
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            shape: BoxShape.circle,
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Image.asset(
-              'assets/Logo.png',
-              fit: BoxFit.contain,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// Login Screen
-class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
-  @override
-  State<LoginScreen> createState() => _LoginScreenState();
-}
-
-class _LoginScreenState extends State<LoginScreen> {
-  final TextEditingController _userController = TextEditingController();
-  final TextEditingController _passController = TextEditingController();
-
-  void _login() {
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute(builder: (_) => const MyHomePage()),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.white,
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Container(
-                width: 120, // Increased size
-                height: 120,
-                decoration: const BoxDecoration(
-                  color: Colors.white,
-                  shape: BoxShape.circle,
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(10),
-                  child: Image.asset(
-                    'assets/Logo.png',
-                    fit: BoxFit.contain,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 32),
-              Text(
-                "Bolt Inventory",
-                style: GoogleFonts.oswald(
-                  color: Theme.of(context).colorScheme.primary,
-                  fontSize: 28,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 32),
-              TextField(
-                controller: _userController,
-                decoration: InputDecoration(
-                  labelText: "Username",
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  prefixIcon: const Icon(Icons.person),
-                ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _passController,
-                obscureText: true,
-                decoration: InputDecoration(
-                  labelText: "Password",
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  prefixIcon: const Icon(Icons.lock),
-                ),
-              ),
-              const SizedBox(height: 24),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: _login,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Theme.of(context).colorScheme.primary,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  child: const Text("Login"),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+      home: const SplashPage(),
     );
   }
 }
@@ -247,36 +106,51 @@ class _MyHomePageState extends State<MyHomePage> {
         toolbarHeight: 8,
       ),
       body: ScrollConfiguration(
-        behavior: _NoOverscrollGlowBehavior(),
+        behavior: NoOverscrollBehavior(),
         child: _pages[_selectedIndex],
       ),
-      bottomNavigationBar: Theme(
-        data: Theme.of(context).copyWith(
-          splashColor: Colors.transparent,
-          highlightColor: Colors.transparent,
+      bottomNavigationBar: Container(
+        decoration: BoxDecoration(
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.1),
+              spreadRadius: 0,
+              blurRadius: 10,
+              offset: const Offset(0, -2),
+            ),
+          ],
         ),
         child: BottomNavigationBar(
+          backgroundColor: Colors.white,
           type: BottomNavigationBarType.fixed,
-          selectedItemColor: Theme.of(context).colorScheme.secondary,
-          unselectedItemColor: Colors.grey,
           currentIndex: _selectedIndex,
           onTap: _onItemTapped,
+          selectedItemColor: Theme.of(context).colorScheme.primary,
+          unselectedItemColor: Colors.grey.shade400,
+          selectedLabelStyle: GoogleFonts.roboto(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+          unselectedLabelStyle: GoogleFonts.roboto(
+            fontSize: 12,
+            fontWeight: FontWeight.w400,
+          ),
           items: const [
             BottomNavigationBarItem(
               icon: Icon(Icons.local_shipping),
               label: 'Shipments',
             ),
             BottomNavigationBarItem(
-              icon: Icon(Icons.inventory),
+              icon: Icon(Icons.inventory_2),
               label: 'Inventory',
             ),
             BottomNavigationBarItem(
-              icon: Icon(Icons.qr_code_scanner),
+              icon: Icon(Icons.home),
               label: 'Home',
             ),
             BottomNavigationBarItem(
               icon: Icon(Icons.notifications),
-              label: 'Alerts',
+              label: 'Notifications',
             ),
             BottomNavigationBarItem(
               icon: Icon(Icons.settings),
@@ -289,94 +163,12 @@ class _MyHomePageState extends State<MyHomePage> {
   }
 }
 
-// Add this class to remove overscroll glow and bounce/stretch
-class _NoOverscrollGlowBehavior extends ScrollBehavior {
-  Widget buildViewportChrome(BuildContext context, Widget child, AxisDirection axisDirection) {
-    return child;
-  }
-
-  @override
-  ScrollPhysics getScrollPhysics(BuildContext context) {
-    return const ClampingScrollPhysics(); // Prevents stretch/bounce
-  }
-}
-
-// ----- SCREENS -----
-class InvoicingScreen extends StatelessWidget {
-  const InvoicingScreen({super.key});
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text("Invoice Page",
-              style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: ElevatedButton(
-                  onPressed: () {},
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Theme.of(context).colorScheme.secondary,
-                  ),
-                  child: const Text("Add Item"),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: ElevatedButton(
-                  onPressed: () {},
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Theme.of(context).colorScheme.secondary,
-                  ),
-                  child: const Text("Remove Item"),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Expanded(
-            child: ListView(
-              children: const [
-                _InvoiceItem(name: "Wood Plank", qty: 10, price: 50.0),
-                _InvoiceItem(name: "Brick", qty: 20, price: 100.0),
-                _InvoiceItem(name: "Metal Sheet", qty: 5, price: 75.0),
-                _InvoiceItem(name: "Grass Roll", qty: 2, price: 30.0),
-              ],
-            ),
-          )
-        ],
-      ),
-    );
-  }
-}
-
-class _InvoiceItem extends StatelessWidget {
-  final String name;
-  final int qty;
-  final double price;
-  const _InvoiceItem({required this.name, required this.qty, required this.price});
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      margin: const EdgeInsets.symmetric(vertical: 8),
-      child: ListTile(
-        title: Text(name),
-        subtitle: Text("Quantity: $qty"),
-        trailing: Text("R${price.toStringAsFixed(2)}"),
-      ),
-    );
-  }
-}
-
+// QR Scanner Screen for shipments
 class QRScannerScreen extends StatefulWidget {
   final Function(String itemId)? onItemScanned;
   final Function(String locationId)? onLocationScanned;
   final bool isShipmentMode;
-  final bool isIncomingShipment; // New parameter to identify incoming shipments
+  final bool isIncomingShipment;
   
   const QRScannerScreen({
     super.key,
@@ -427,7 +219,6 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
           _isProcessing = false;
         });
         
-        // Don't start animation immediately - only when code detected
         _animationController.reset();
       }
     } catch (e) {
@@ -461,14 +252,12 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
       final code = barcode.rawValue ?? barcode.displayValue;
       
       if (code != null && code.isNotEmpty) {
-        // Start processing state and show scanning line
         if (mounted) {
           setState(() {
             _isProcessing = true;
           });
         }
         
-        // Start the scanning line animation when code is detected
         _animationController.reset();
         _animationController.repeat();
         
@@ -485,7 +274,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
             if (mounted) {
               setState(() {
                 _isProcessing = false;
-                _isScannerActive = false; // Reset scanner state
+                _isScannerActive = false;
               });
             }
             
@@ -530,7 +319,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
             if (mounted) {
               setState(() {
                 _isProcessing = false;
-                _isScannerActive = false; // Reset scanner state
+                _isScannerActive = false;
               });
             }
             
@@ -549,22 +338,22 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
             if (mounted) {
               setState(() {
                 _isProcessing = false;
-                _isScannerActive = false; // Reset scanner state
+                _isScannerActive = false;
               });
             }
             _animationController.stop();
-            _scannerController?.stop(); // Stop scanner to prevent multiple popups
+            _scannerController?.stop();
             _showNotRecognizedDialog(code);
           }
         } catch (e) {
           if (mounted) {
             setState(() {
               _isProcessing = false;
-              _isScannerActive = false; // Reset scanner state
+              _isScannerActive = false;
             });
           }
           _animationController.stop();
-          _scannerController?.stop(); // Stop scanner to prevent multiple popups
+          _scannerController?.stop();
           _showNotRecognizedDialog(code);
         }
       }
@@ -575,7 +364,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
     if (mounted) {
       setState(() {
         _isProcessing = false;
-        _isScannerActive = true; // Set scanner as active when restarting
+        _isScannerActive = true;
       });
     }
     _animationController.reset();
@@ -643,7 +432,6 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
   // Method to find item by code with comprehensive search
   Future<Map<String, dynamic>?> _findItemByCode(String code) async {
     try {
-      // First try exact match with qr_code (no barcode field in new schema)
       var response = await SupabaseConfig.client
           .from('inventory_items')
           .select('''
@@ -653,161 +441,8 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
           .eq('qr_code', code)
           .maybeSingle();
       
-      if (response != null) {
-        return response;
-      }
-      
-      // Try to parse new format: inventory_id:item_id or item_id:inventory_id
-      if (code.contains(':')) {
-        final parts = code.split(':');
-        if (parts.length == 2) {
-          final firstPart = parts[0];
-          final secondPart = parts[1];
-          
-          // Try first part as item ID, second part as inventory ID
-          response = await SupabaseConfig.client
-              .from('inventory_items')
-              .select('''
-                *,
-                inventory(item_name, inventory_number)
-              ''')
-              .eq('id', firstPart)
-              .eq('inventory_id', secondPart)
-              .maybeSingle();
-          
-          if (response != null) {
-            return response;
-          }
-          
-          // Try second part as item ID, first part as inventory ID
-          response = await SupabaseConfig.client
-              .from('inventory_items')
-              .select('''
-                *,
-                inventory(item_name, inventory_number)
-              ''')
-              .eq('id', secondPart)
-              .eq('inventory_id', firstPart)
-              .maybeSingle();
-          
-          if (response != null) {
-            return response;
-          }
-          
-          // Try just the first part as item ID
-          response = await SupabaseConfig.client
-              .from('inventory_items')
-              .select('''
-                *,
-                inventory(item_name, inventory_number)
-              ''')
-              .eq('id', firstPart)
-              .maybeSingle();
-          
-          if (response != null) {
-            return response;
-          }
-          
-          // Try just the second part as item ID
-          response = await SupabaseConfig.client
-              .from('inventory_items')
-              .select('''
-                *,
-                inventory(item_name, inventory_number)
-              ''')
-              .eq('id', secondPart)
-              .maybeSingle();
-          
-          if (response != null) {
-            return response;
-          }
-        }
-      }
-      
-      // Try serial number match directly
-      response = await SupabaseConfig.client
-          .from('inventory_items')
-          .select('''
-            *,
-            inventory(item_name, inventory_number)
-          ''')
-          .eq('serial_number', code)
-          .maybeSingle();
-      
-      if (response != null) {
-        return response;
-      }
-      
-      // Try as inventory item ID directly (for UUID format codes)
-      if (code.contains('-') && code.length >= 20) {
-        response = await SupabaseConfig.client
-            .from('inventory_items')
-            .select('''
-              *,
-              inventory(item_name, inventory_number)
-            ''')
-            .eq('id', code)
-            .maybeSingle();
-      }
-      
-      // Legacy support: Try to parse old BOLT_INV format for backward compatibility
-      if (code.startsWith('BOLT_INV:')) {
-        final parts = code.split(':');
-        if (parts.length >= 2) {
-          // Try each part as a potential identifier
-          for (int i = 1; i < parts.length; i++) {
-            final identifier = parts[i];
-            
-            // Try as inventory item ID (UUID)
-            if (identifier.contains('-') && identifier.length >= 20) {
-              response = await SupabaseConfig.client
-                  .from('inventory_items')
-                  .select('''
-                    *,
-                    inventory(item_name, inventory_number)
-                  ''')
-                  .eq('id', identifier)
-                  .maybeSingle();
-              
-              if (response != null) {
-                return response;
-              }
-              
-              // Try as inventory ID (parent inventory)
-              response = await SupabaseConfig.client
-                  .from('inventory_items')
-                  .select('''
-                    *,
-                    inventory(item_name, inventory_number)
-                  ''')
-                  .eq('inventory_id', identifier)
-                  .maybeSingle();
-              
-              if (response != null) {
-                return response;
-              }
-            }
-            
-            // Try as serial number
-            response = await SupabaseConfig.client
-                .from('inventory_items')
-                .select('''
-                  *,
-                  inventory(item_name, inventory_number)
-                ''')
-                .eq('serial_number', identifier)
-                .maybeSingle();
-            
-            if (response != null) {
-              return response;
-            }
-          }
-        }
-      }
-      
       return response;
     } catch (e) {
-      // Log error finding item by code
       return null;
     }
   }
@@ -824,7 +459,6 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Header
                 Row(
                   children: [
                     Container(
@@ -854,7 +488,6 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
                 ),
                 const SizedBox(height: 20),
                 
-                // Item details card
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
@@ -890,7 +523,6 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
                 
                 const SizedBox(height: 20),
                 
-                // Action buttons
                 Row(
                   children: [
                     Expanded(
@@ -946,51 +578,6 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
     );
   }
 
-  Widget _buildDetailRow(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 100,
-            child: Text(
-              label,
-              style: GoogleFonts.roboto(
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                color: Colors.grey[600],
-              ),
-            ),
-          ),
-          Expanded(
-            child: Text(
-              value,
-              style: GoogleFonts.roboto(
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                color: const Color(0xFF0D47A1),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _navigateToIndividualItems(InventoryItemDetail item) {
-    // Navigate to the inventory page and switch to Individual Items tab
-    // with this item highlighted
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute(
-        builder: (context) => MyHomePage(
-          initialTab: 1, // Start on Inventory tab
-          highlightedItem: item,
-        ),
-      ),
-    );
-  }
-
   void _showLocationDetailsDialog(Location location) {
     showDialog(
       context: context,
@@ -1003,7 +590,6 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Header
                 Row(
                   children: [
                     Container(
@@ -1033,7 +619,6 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
                 ),
                 const SizedBox(height: 20),
                 
-                // Location details card
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
@@ -1076,7 +661,6 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
                 
                 const SizedBox(height: 20),
                 
-                // Action buttons
                 Row(
                   children: [
                     Expanded(
@@ -1132,13 +716,54 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
     );
   }
 
-  void _navigateToStockOverview(Location location) {
-    // Navigate to the inventory page and stay on Stock Overview tab
-    // with location filter applied
+  Widget _buildDetailRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 80,
+            child: Text(
+              '$label:',
+              style: GoogleFonts.roboto(
+                fontSize: 12,
+                color: Colors.grey[600],
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: GoogleFonts.roboto(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: const Color(0xFF0D47A1),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _navigateToIndividualItems(InventoryItemDetail item) {
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(
         builder: (context) => MyHomePage(
-          initialTab: 1, // Start on Inventory tab (Stock Overview)
+          initialTab: 1,
+          highlightedItem: item,
+        ),
+      ),
+    );
+  }
+
+  void _navigateToStockOverview(Location location) {
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(
+        builder: (context) => MyHomePage(
+          initialTab: 1,
           highlightedLocation: location,
         ),
       ),
@@ -1149,11 +774,13 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.white,
-      body: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            // Scanner preview box
+      body: Stack(
+        children: [
+          // Main scanner content
+          Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
             Container(
               width: 320,
               height: 320,
@@ -1178,7 +805,6 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
                             controller: _scannerController!,
                             onDetect: _onBarcodeDetected,
                           ),
-                          // Only show scanning line when processing a detected code
                           if (_isProcessing)
                             AnimatedBuilder(
                               animation: _animationController,
@@ -1189,7 +815,6 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
                                 );
                               },
                             ),
-                          // Show processing status overlay
                           if (_isProcessing)
                             Positioned(
                               bottom: 10,
@@ -1213,7 +838,6 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
                                 ),
                               ),
                             ),
-                          // Show ready status when not processing
                           if (_isScannerActive && !_isProcessing)
                             Positioned(
                               bottom: 10,
@@ -1274,7 +898,6 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
             ),
             const SizedBox(height: 32),
             
-            // Camera control button
             Container(
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
@@ -1323,281 +946,33 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
                 fontWeight: FontWeight.w500,
               ),
             ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class NotificationsScreen extends StatelessWidget {
-  const NotificationsScreen({super.key});
-  @override
-  Widget build(BuildContext context) {
-    final notifications = [
-      {
-        "title": "Low Stock",
-        "subtitle": "Wood inventory is running low. Please reorder soon.",
-      },
-      {
-        "title": "New Stock",
-        "subtitle": "Brick inventory has been updated with new arrivals.",
-      },
-      {
-        "title": "Order Shipped",
-        "subtitle": "Your metal sheets order has been shipped.",
-      },
-      {
-        "title": "Restock Reminder",
-        "subtitle": "Grass rolls need to be restocked this week.",
-      },
-    ];
-
-    return ListView(
-      padding: const EdgeInsets.all(24),
-      children: [
-        Text("Notifications", style: Theme.of(context).textTheme.titleLarge),
-        const SizedBox(height: 12),
-        ...notifications.map((notif) => Card(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          elevation: 2,
-          margin: const EdgeInsets.only(bottom: 16),
-          child: ListTile(
-            leading: const Icon(Icons.notifications_active, color: Color(0xFF4DB6AC)),
-            title: Text(notif["title"]!),
-            subtitle: Text(notif["subtitle"]!),
-          ),
-        )),
-      ],
-    );
-  }
-}
-
-class SettingsScreen extends StatelessWidget {
-  const SettingsScreen({super.key});
-  @override
-  Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.all(24),
-      children: [
-        // Account Info Box
-        Card(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          elevation: 2,
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text("Account Info", style: Theme.of(context).textTheme.titleLarge),
-                const SizedBox(height: 12),
-                ListTile(
-                  leading: const CircleAvatar(child: Icon(Icons.person)),
-                  title: const Text("John Doe"),
-                  subtitle: const Text("john.doe@email.com"),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.edit),
-                    onPressed: () {},
-                  ),
-                ),
-                const Divider(),
-                ListTile(
-                  leading: const Icon(Icons.lock),
-                  title: const Text("Change Password"),
-                  onTap: () {},
-                ),
-                ListTile(
-                  leading: const Icon(Icons.logout),
-                  title: const Text("Logout"),
-                  onTap: () {},
-                ),
               ],
             ),
           ),
-        ),
-        const SizedBox(height: 24),
-        // General Settings Box
-        Card(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          elevation: 2,
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text("General Settings", style: Theme.of(context).textTheme.titleLarge),
-                const SizedBox(height: 12),
-                _SettingSwitch(title: "Enable Notifications"),
-                _SettingSwitch(title: "Location Access"),
-                _SettingSwitch(title: "Auto Sync Data"),
-                _SettingSwitch(title: "Use Biometrics"),
-              ],
+          
+          // Back button overlay for shipment mode
+          if (widget.isShipmentMode)
+            Positioned(
+              top: 50,
+              left: 20,
+              child: SafeArea(
+                child: IconButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(
+                    Icons.arrow_back,
+                    color: Colors.blue,
+                    size: 28,
+                  ),
+                  padding: const EdgeInsets.all(12),
+                ),
+              ),
             ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _SettingSwitch extends StatefulWidget {
-  final String title;
-  const _SettingSwitch({required this.title});
-  @override
-  State<_SettingSwitch> createState() => _SettingSwitchState();
-}
-
-class _SettingSwitchState extends State<_SettingSwitch> {
-  bool value = false;
-  @override
-  Widget build(BuildContext context) {
-    return SwitchListTile(
-      title: Text(widget.title),
-      value: value,
-      onChanged: (val) => setState(() => value = val),
-    );
-  }
-}
-
-class ItemMgmtScreen extends StatelessWidget {
-  const ItemMgmtScreen({super.key});
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text("Manage Items",
-              style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: ElevatedButton(
-                  onPressed: () {},
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Theme.of(context).colorScheme.secondary,
-                  ),
-                  child: const Text("Check In"),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: ElevatedButton(
-                  onPressed: () {},
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Theme.of(context).colorScheme.secondary,
-                  ),
-                  child: const Text("Check Out"),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: ElevatedButton(
-                  onPressed: () {},
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Theme.of(context).colorScheme.secondary,
-                  ),
-                  child: const Text("Invoice"),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Expanded(
-            child: ListView(
-              children: const [
-                _ItemCard(
-                  name: "Wood Plank",
-                  status: "Checked In",
-                  lastAction: "2025-08-08",
-                  quantity: 10,
-                ),
-                _ItemCard(
-                  name: "Brick",
-                  status: "Checked Out",
-                  lastAction: "2025-08-07",
-                  quantity: 20,
-                ),
-                _ItemCard(
-                  name: "Metal Sheet",
-                  status: "Checked In",
-                  lastAction: "2025-08-06",
-                  quantity: 5,
-                ),
-                _ItemCard(
-                  name: "Grass Roll",
-                  status: "Checked Out",
-                  lastAction: "2025-08-05",
-                  quantity: 2,
-                ),
-                _ItemCard(
-                  name: "Sand Bag",
-                  status: "Checked In",
-                  lastAction: "2025-08-04",
-                  quantity: 15,
-                ),
-                _ItemCard(
-                  name: "Concrete Block",
-                  status: "Checked Out",
-                  lastAction: "2025-08-03",
-                  quantity: 8,
-                ),
-              ],
-            ),
-          )
         ],
       ),
     );
   }
 }
 
-class _ItemCard extends StatelessWidget {
-  final String name;
-  final String status;
-  final String lastAction;
-  final int quantity;
-  const _ItemCard({
-    required this.name,
-    required this.status,
-    required this.lastAction,
-    required this.quantity,
-  });
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      margin: const EdgeInsets.symmetric(vertical: 8),
-      child: ListTile(
-        leading: Icon(
-          status == "Checked In" ? Icons.login : Icons.logout,
-          color: status == "Checked In"
-              ? Theme.of(context).colorScheme.primary
-              : Theme.of(context).colorScheme.secondary,
-        ),
-        title: Text(name),
-        subtitle: Text("Status: $status\nLast Action: $lastAction"),
-        trailing: Text("Qty: $quantity"),
-        isThreeLine: true,
-      ),
-    );
-  }
-}
-
-class ItemEditingScreen extends StatelessWidget {
-  const ItemEditingScreen({super.key});
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Text(
-        "No shipments. Connect to backend or add shipments.",
-        style: TextStyle(color: Colors.black54),
-      ),
-    );
-  }
-}
-
-// Custom painter for the animated scanning line
 class _ScanLinePainter extends CustomPainter {
   final double progress;
   
@@ -1605,27 +980,14 @@ class _ScanLinePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final themeBlue = const Color(0xFF4DB6AC); // Teal blue color matching your theme
-    
-    // Main scanning line
     final paint = Paint()
-      ..color = themeBlue.withValues(alpha: 0.9)
+      ..color = const Color(0xFF4DB6AC).withValues(alpha: 0.9)
       ..strokeWidth = 4;
     
     final y = progress * size.height;
     canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
-    
-    // Glowing effect
-    final glowPaint = Paint()
-      ..color = themeBlue.withValues(alpha: 0.3)
-      ..strokeWidth = 16
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8);
-    
-    canvas.drawLine(Offset(0, y), Offset(size.width, y), glowPaint);
   }
 
   @override
-  bool shouldRepaint(covariant _ScanLinePainter oldDelegate) {
-    return oldDelegate.progress != progress;
-  }
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => true;
 }

@@ -49,10 +49,14 @@ class InventoryItemDetailService {
 
 class IndividualItemsPage extends StatefulWidget {
   final InventoryItem inventoryItem;
+  final bool isSelectionMode;
+  final List<String>? alreadySelectedItems;
 
   const IndividualItemsPage({
     super.key,
     required this.inventoryItem,
+    this.isSelectionMode = false,
+    this.alreadySelectedItems,
   });
 
   @override
@@ -62,18 +66,30 @@ class IndividualItemsPage extends StatefulWidget {
 class _IndividualItemsPageState extends State<IndividualItemsPage> {
   final InventoryItemDetailService _detailService = InventoryItemDetailService();
   final List<InventoryItemDetail> _individualItems = [];
-  final List<InventoryItemDetail> _filteredIndividualItems = [];
+  List<InventoryItemDetail> _filteredIndividualItems = [];
 
   bool _isLoading = false;
   bool _hasMoreItems = true;
   int _currentPage = 0;
   final int _itemsPerPage = 20;
   String? _errorMessage;
+  
+  // Selection mode variables
+  final TextEditingController _searchController = TextEditingController();
 
   @override
   void initState() {
     super.initState();
     _fetchIndividualItems(refresh: true);
+    if (widget.isSelectionMode) {
+      _searchController.addListener(_onSearchChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
   Future<void> _fetchIndividualItems({bool refresh = false}) async {
@@ -95,15 +111,21 @@ class _IndividualItemsPageState extends State<IndividualItemsPage> {
         inventoryId: widget.inventoryItem.id,
         page: _currentPage,
         limit: _itemsPerPage,
+        statusFilter: widget.isSelectionMode ? ItemStatus.inStock : null,
       );
+
+      // Filter out already selected items in selection mode
+      final filteredItems = widget.isSelectionMode 
+          ? items.where((item) => !(widget.alreadySelectedItems?.contains(item.id) ?? false)).toList()
+          : items;
 
       setState(() {
         if (refresh) {
           _individualItems.clear();
         }
-        _individualItems.addAll(items);
-        _filteredIndividualItems.addAll(items);
-        _hasMoreItems = items.length == _itemsPerPage;
+        _individualItems.addAll(filteredItems);
+        _filteredIndividualItems.addAll(filteredItems);
+        _hasMoreItems = filteredItems.length == _itemsPerPage;
         _currentPage++;
       });
     } catch (e) {
@@ -183,7 +205,7 @@ class _IndividualItemsPageState extends State<IndividualItemsPage> {
         color: Colors.transparent,
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
-          onTap: () => _showItemDetailsDialog(item),
+          onTap: () => widget.isSelectionMode ? _selectItem(item) : _showItemDetailsDialog(item),
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -501,6 +523,153 @@ class _IndividualItemsPageState extends State<IndividualItemsPage> {
     return '${dateTime.day}/${dateTime.month}/${dateTime.year} ${dateTime.hour.toString().padLeft(2, '0')}:${dateTime.minute.toString().padLeft(2, '0')}';
   }
 
+  void _onSearchChanged() {
+    final query = _searchController.text.toLowerCase();
+    setState(() {
+      if (query.isEmpty) {
+        _filteredIndividualItems.clear();
+        _filteredIndividualItems.addAll(_individualItems);
+      } else {
+        _filteredIndividualItems = _individualItems.where((item) =>
+          (item.serialNumber?.toLowerCase().contains(query) ?? false) ||
+          (item.qrCode?.toLowerCase().contains(query) ?? false)
+        ).toList();
+      }
+    });
+  }
+
+  void _selectItem(InventoryItemDetail item) {
+    if (!widget.isSelectionMode) return;
+    
+    _showConfirmationDialog(item);
+  }
+
+  void _showConfirmationDialog(InventoryItemDetail item) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (BuildContext context) {
+        return Container(
+          margin: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.1),
+                blurRadius: 10,
+                offset: const Offset(0, -2),
+              ),
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.grey[300],
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(height: 20),
+              
+              Text(
+                'Add Item to Shipment?',
+                style: GoogleFonts.roboto(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w600,
+                  color: const Color(0xFF0D47A1),
+                ),
+              ),
+              const SizedBox(height: 16),
+              
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.grey[50],
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.grey[200]!),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.itemName ?? 'Unknown Item',
+                      style: GoogleFonts.roboto(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: const Color(0xFF0D47A1),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    if (item.serialNumber != null) ...[
+                      _buildDetailRow('Serial Number', item.serialNumber!),
+                    ],
+                    if (item.qrCode != null) ...[
+                      _buildDetailRow('QR Code', item.qrCode!),
+                    ],
+                    _buildDetailRow('Status', item.status.displayName),
+                  ],
+                ),
+              ),
+              
+              const SizedBox(height: 24),
+              
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      style: OutlinedButton.styleFrom(
+                        side: BorderSide(color: Colors.grey[400]!),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                      child: Text(
+                        'Cancel',
+                        style: GoogleFonts.roboto(
+                          color: Colors.grey[600],
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: ElevatedButton(
+                      onPressed: () {
+                        Navigator.of(context).pop();
+                        Navigator.of(context).pop(item.id);
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF4DB6AC),
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                      child: Text(
+                        'Add to Shipment',
+                        style: GoogleFonts.roboto(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     // Loading state
@@ -686,23 +855,50 @@ class _IndividualItemsPageState extends State<IndividualItemsPage> {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: SafeArea(
               bottom: false,
-              child: Row(
+              child: Column(
                 children: [
-                  IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.arrow_back, color: Colors.white),
+                  Row(
+                    children: [
+                      IconButton(
+                        onPressed: () => Navigator.pop(context),
+                        icon: const Icon(Icons.arrow_back, color: Colors.white),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          widget.isSelectionMode 
+                              ? 'Select Item for Shipment'
+                              : widget.inventoryItem.itemName,
+                          style: GoogleFonts.roboto(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      widget.inventoryItem.itemName,
-                      style: GoogleFonts.roboto(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
+                  if (widget.isSelectionMode) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      height: 40,
+                      decoration: BoxDecoration(
                         color: Colors.white,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: TextField(
+                        controller: _searchController,
+                        decoration: InputDecoration(
+                          hintText: 'Search by serial number or QR code...',
+                          hintStyle: GoogleFonts.roboto(color: Colors.grey[500]),
+                          prefixIcon: Icon(Icons.search, color: Colors.grey[500]),
+                          border: InputBorder.none,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                        ),
+                        style: GoogleFonts.roboto(fontSize: 14),
                       ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),

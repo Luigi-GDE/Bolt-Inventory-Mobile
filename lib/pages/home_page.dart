@@ -362,18 +362,18 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
 
   Widget _buildDetailRow(String label, String value) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(vertical: 2),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
-            width: 100,
+            width: 80,
             child: Text(
-              label,
+              '$label:',
               style: GoogleFonts.roboto(
                 fontSize: 12,
-                fontWeight: FontWeight.w500,
                 color: Colors.grey[600],
+                fontWeight: FontWeight.w500,
               ),
             ),
           ),
