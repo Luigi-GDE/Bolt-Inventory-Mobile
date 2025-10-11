@@ -893,7 +893,7 @@ class _ShipmentsPageState extends State<ShipmentsPage> with TickerProviderStateM
                             height: 2,
                             decoration: BoxDecoration(
                               color: status == 'cancelled'
-                                  ? Colors.red.shade300
+                                  ? Color(0xFFFFA726)
                                   : (1 <= currentStageIndex)
                                       ? const Color(0xFF4DB6AC)
                                       : Colors.grey.shade300,
@@ -913,7 +913,7 @@ class _ShipmentsPageState extends State<ShipmentsPage> with TickerProviderStateM
                           height: 2,
                           decoration: BoxDecoration(
                             color: status == 'cancelled'
-                                ? Colors.red.shade300
+                                ? Color(0xFFFFA726)
                                 : (stageIndex <= currentStageIndex)
                                     ? const Color(0xFF4DB6AC)
                                     : Colors.grey.shade300,
@@ -935,7 +935,7 @@ class _ShipmentsPageState extends State<ShipmentsPage> with TickerProviderStateM
                           height: 2,
                           decoration: BoxDecoration(
                             color: status == 'cancelled'
-                                ? Colors.red.shade300
+                                ? Color(0xFFFFA726)
                                 : (stageIndex <= currentStageIndex)
                                     ? const Color(0xFF4DB6AC)
                                     : Colors.grey.shade300,
@@ -948,7 +948,7 @@ class _ShipmentsPageState extends State<ShipmentsPage> with TickerProviderStateM
                           height: 2,
                           decoration: BoxDecoration(
                             color: status == 'cancelled'
-                                ? Colors.red.shade300
+                                ? Color(0xFFFFA726)
                                 : ((stageIndex + 1) <= currentStageIndex)
                                     ? const Color(0xFF4DB6AC)
                                     : Colors.grey.shade300,
@@ -980,13 +980,13 @@ class _ShipmentsPageState extends State<ShipmentsPage> with TickerProviderStateM
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       color: isCancelled 
-                          ? Colors.red.shade400
+                          ? Color(0xFFFFA726)
                           : (isCompleted || isCurrent)
                               ? const Color(0xFF4DB6AC)
                               : Colors.grey.shade300,
                       border: Border.all(
                         color: isCancelled
-                            ? Colors.red.shade600
+                            ? Color(0xFFFFA726)
                             : (isCompleted || isCurrent)
                                 ? const Color(0xFF4DB6AC)
                                 : Colors.grey.shade400,
@@ -1022,7 +1022,7 @@ class _ShipmentsPageState extends State<ShipmentsPage> with TickerProviderStateM
                         fontSize: 9,
                         fontWeight: isCurrent ? FontWeight.w600 : FontWeight.w400,
                         color: isCancelled
-                            ? Colors.red.shade600
+                            ? Color(0xFFFFA726)
                             : (isCompleted || isCurrent)
                                 ? const Color(0xFF4DB6AC)
                                 : Colors.grey.shade600,

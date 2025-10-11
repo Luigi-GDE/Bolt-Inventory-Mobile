@@ -6,6 +6,8 @@ import '../models/shipment_item.dart';
 import '../models/inventory_item_detail.dart';
 import '../services/shipment_service.dart';
 import '../config/supabase_config.dart';
+import '../main.dart';
+import 'individual_item_selection_page.dart';
 
 class ShipmentDetailPage extends StatefulWidget {
   final Shipment shipment;
@@ -28,7 +30,6 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
   
   // Individual item scanning state
   List<ShipmentItem> _shipmentItems = [];
-  bool _isScanning = false;
   MobileScannerController? _scannerController;
 
   @override
@@ -132,7 +133,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                             height: 2,
                             decoration: BoxDecoration(
                               color: currentStatus == 'cancelled'
-                                  ? Colors.red.shade300
+                                  ? Color(0xFFFFA726)
                                   : (1 <= currentStageIndex)
                                       ? const Color(0xFF4DB6AC)
                                       : Colors.grey.shade300,
@@ -152,7 +153,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                           height: 2,
                           decoration: BoxDecoration(
                             color: currentStatus == 'cancelled'
-                                ? Colors.red.shade300
+                                ? Color(0xFFFFA726)
                                 : (stageIndex <= currentStageIndex)
                                     ? const Color(0xFF4DB6AC)
                                     : Colors.grey.shade300,
@@ -187,7 +188,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                           height: 2,
                           decoration: BoxDecoration(
                             color: currentStatus == 'cancelled'
-                                ? Colors.red.shade300
+                                ? Color(0xFFFFA726)
                                 : ((stageIndex + 1) <= currentStageIndex)
                                     ? const Color(0xFF4DB6AC)
                                     : Colors.grey.shade300,
@@ -219,13 +220,13 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       color: isCancelled 
-                          ? Colors.red.shade400
+                          ? Color(0xFFFFA726)
                           : (isCompleted || isCurrent)
                               ? const Color(0xFF4DB6AC)
                               : Colors.grey.shade300,
                       border: Border.all(
                         color: isCancelled
-                            ? Colors.red.shade600
+                            ? Color(0xFFFFA726)
                             : (isCompleted || isCurrent)
                                 ? const Color(0xFF4DB6AC)
                                 : Colors.grey.shade400,
@@ -261,7 +262,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                         fontSize: 9,
                         fontWeight: isCurrent ? FontWeight.w600 : FontWeight.w400,
                         color: isCancelled
-                            ? Colors.red.shade600
+                            ? Color(0xFFFFA726)
                             : (isCompleted || isCurrent)
                                 ? const Color(0xFF4DB6AC)
                                 : Colors.grey.shade600,
@@ -330,7 +331,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
               'Failed to update shipment: $e',
               style: GoogleFonts.roboto(color: Colors.white),
             ),
-            backgroundColor: Colors.red,
+            backgroundColor: Color(0xFFFFA726),
             duration: const Duration(seconds: 3),
           ),
         );
@@ -389,7 +390,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
               'Failed to start processing: $e',
               style: GoogleFonts.roboto(color: Colors.white),
             ),
-            backgroundColor: Colors.red,
+            backgroundColor: Color(0xFFFFA726),
             duration: const Duration(seconds: 3),
           ),
         );
@@ -457,7 +458,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
               'Failed to complete delivery: $e',
               style: GoogleFonts.roboto(color: Colors.white),
             ),
-            backgroundColor: Colors.red,
+            backgroundColor: Color(0xFFFFA726),
             duration: const Duration(seconds: 3),
           ),
         );
@@ -467,217 +468,718 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
 
   // ================== INDIVIDUAL ITEM SCANNING METHODS ==================
 
-  Future<void> _startItemScanning() async {
-    if (_currentShipment.type == 'incoming') {
-      _showScanningDialog();
-    } else {
-      _showInventorySelectionDialog();
+  Future<void> _beginPreparingShipment() async {
+    setState(() {
+      _isUpdating = true;
+    });
+
+    try {
+      await _shipmentService.updateShipmentStatus(_currentShipment.id, 'preparing');
+      
+      // Update the current shipment state
+      setState(() {
+        _currentShipment = _currentShipment.copyWith(status: 'preparing');
+      });
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Shipment preparation started'),
+            backgroundColor: const Color(0xFF4DB6AC),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error starting preparation: $e'),
+            backgroundColor: Color(0xFFFFA726),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+    } finally {
+      setState(() {
+        _isUpdating = false;
+      });
     }
   }
 
-  void _showScanningDialog() {
+  // Navigate to manual selection via individual items page
+  Future<void> _navigateToManualSelection() async {
+    if (_currentShipment.inventoryId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No inventory item associated with this shipment'),
+          backgroundColor: Color(0xFFFFA726),
+        ),
+      );
+      return;
+    }
+
+    try {
+      // Import the individual items page
+      final result = await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => IndividualItemSelectionPage(
+            inventoryId: _currentShipment.inventoryId!,
+            inventoryItemName: _currentShipment.itemName ?? 'Unknown Item',
+            alreadySelectedItems: _shipmentItems.map((item) => item.inventoryItemId).where((id) => id != null).cast<String>().toList(),
+          ),
+        ),
+      );
+
+      if (result != null && result is String) {
+        // Add the selected item to the shipment
+        await _addItemToShipment(result);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error navigating to item selection: $e'),
+            backgroundColor: Color(0xFFFFA726),
+          ),
+        );
+      }
+    }
+  }
+
+  // Navigate to the existing QR scanner for incoming items
+  Future<void> _startIncomingItemScanning() async {
+    if (_currentShipment.inventoryId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No inventory item associated with this shipment'),
+          backgroundColor: Color(0xFFFFA726),
+        ),
+      );
+      return;
+    }
+
+    try {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => QRScannerScreen(
+            isShipmentMode: true,
+            isIncomingShipment: true, // Mark this as incoming shipment
+            onItemScanned: (scannedCode) async {
+              // Navigate back and show the scanned code dialog
+              Navigator.of(context).pop();
+              _showScannedCodeDialog(scannedCode);
+            },
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error starting scanner: $e'),
+            backgroundColor: Color(0xFFFFA726),
+          ),
+        );
+      }
+    }
+  }
+
+  // Show dialog for scanned QR code from incoming shipment
+  void _showScannedCodeDialog(String scannedCode) {
+    // Check if this code was already scanned
+    final alreadyScanned = _shipmentItems.any((item) => 
+        item.qrCode == scannedCode || (item.serialNumber != null && item.serialNumber!.contains(scannedCode)));
+    
+    if (alreadyScanned) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'This item has already been scanned',
+            style: GoogleFonts.roboto(color: Colors.white),
+          ),
+          backgroundColor: Colors.orange,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+    
+    if (_shipmentItems.length >= _currentShipment.quantity) {
+      _showShipmentFullDialog();
+      return;
+    }
+
     showDialog(
       context: context,
-      barrierDismissible: false,
       builder: (BuildContext context) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return Dialog(
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              child: Container(
-                padding: const EdgeInsets.all(20),
-                height: 500,
+        return AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              Icon(
+                Icons.qr_code_scanner,
+                color: const Color(0xFF4DB6AC),
+                size: 24,
+              ),
+              const SizedBox(width: 12),
+              Text(
+                'QR Code Scanned',
+                style: GoogleFonts.roboto(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                  color: const Color(0xFF0D47A1),
+                ),
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'External QR code detected. Would you like to add this item to the shipment with a new system-generated QR code?',
+                style: GoogleFonts.roboto(
+                  fontSize: 14,
+                  color: Colors.grey[600],
+                ),
+              ),
+              const SizedBox(height: 16),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.grey[50],
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.grey[200]!),
+                ),
                 child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Header
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Scan Items',
-                          style: GoogleFonts.roboto(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w600,
-                            color: const Color(0xFF0D47A1),
-                          ),
-                        ),
-                        IconButton(
-                          onPressed: () {
-                            _stopScanner();
-                            Navigator.of(context).pop();
-                          },
-                          icon: const Icon(Icons.close),
-                        ),
-                      ],
+                    Text(
+                      'Scanned Code:',
+                      style: GoogleFonts.roboto(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: Colors.grey[600],
+                      ),
                     ),
-                    
-                    const SizedBox(height: 16),
-                    
-                    // Progress indicator
+                    const SizedBox(height: 4),
+                    Text(
+                      scannedCode,
+                      style: GoogleFonts.robotoMono(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: const Color(0xFF0D47A1),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
                     Container(
-                      padding: const EdgeInsets.all(12),
+                      padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
                         color: const Color(0xFF4DB6AC).withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(6),
                       ),
                       child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text(
-                            'Progress: ${_shipmentItems.length}/${_currentShipment.quantity}',
-                            style: GoogleFonts.roboto(
-                              fontWeight: FontWeight.w600,
-                              color: const Color(0xFF0D47A1),
-                            ),
+                          Icon(
+                            Icons.info_outline,
+                            size: 16,
+                            color: const Color(0xFF4DB6AC),
                           ),
-                          if (_shipmentItems.length == _currentShipment.quantity)
-                            const Icon(Icons.check_circle, color: Color(0xFF4DB6AC)),
-                        ],
-                      ),
-                    ),
-                    
-                    const SizedBox(height: 16),
-                    
-                    // Scanner view
-                    Expanded(
-                      child: Container(
-                        decoration: BoxDecoration(
-                          border: Border.all(color: const Color(0xFF4DB6AC)),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(11),
-                          child: _isScanning ? 
-                            MobileScanner(
-                              controller: _scannerController!,
-                              onDetect: _onItemScanned,
-                            ) : 
-                            Center(
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(
-                                    Icons.qr_code_scanner,
-                                    size: 64,
-                                    color: Colors.grey[400],
-                                  ),
-                                  const SizedBox(height: 16),
-                                  ElevatedButton(
-                                    onPressed: () async {
-                                      await _startScanner();
-                                      setDialogState(() {});
-                                    },
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: const Color(0xFF4DB6AC),
-                                      foregroundColor: Colors.white,
-                                    ),
-                                    child: const Text('Start Scanning'),
-                                  ),
-                                ],
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'A new QR code will be generated to match your system format',
+                              style: GoogleFonts.roboto(
+                                fontSize: 11,
+                                color: const Color(0xFF0D47A1),
                               ),
                             ),
-                        ),
+                          ),
+                        ],
                       ),
-                    ),
-                    
-                    const SizedBox(height: 16),
-                    
-                    // Action buttons
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton(
-                            onPressed: () => _showManualAddDialog(setDialogState),
-                            style: OutlinedButton.styleFrom(
-                              side: const BorderSide(color: Color(0xFF4DB6AC)),
-                            ),
-                            child: const Text('Add Manually'),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: ElevatedButton(
-                            onPressed: _shipmentItems.length == _currentShipment.quantity
-                                ? () => _completeItemProcessing(true)
-                                : null,
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF4DB6AC),
-                              foregroundColor: Colors.white,
-                            ),
-                            child: const Text('Complete'),
-                          ),
-                        ),
-                      ],
                     ),
                   ],
                 ),
               ),
-            );
-          },
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(
+                'Cancel',
+                style: GoogleFonts.roboto(
+                  color: Colors.grey[600],
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+                _addScannedItemWithNewCode(scannedCode);
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF4DB6AC),
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+              ),
+              child: Text(
+                'Add to Shipment',
+                style: GoogleFonts.roboto(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
         );
       },
     );
   }
 
-  Future<void> _startScanner() async {
-    try {
-      _scannerController = MobileScannerController(
-        detectionSpeed: DetectionSpeed.normal,
-        facing: CameraFacing.back,
+  // Add scanned item with new system-generated QR code
+  void _addScannedItemWithNewCode(String originalCode) async {
+    // Generate new system QR code and item ID
+    final itemId = '${DateTime.now().millisecondsSinceEpoch}-${1000 + DateTime.now().microsecond}';
+    final newQrCode = '${_currentShipment.inventoryId}:$itemId';
+    
+    final shipmentItem = ShipmentItem(
+      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      shipmentId: _currentShipment.id,
+      inventoryItemId: itemId,
+      qrCode: newQrCode,
+      barcode: null,
+      serialNumber: originalCode, // Store original code as serial number for duplicate detection
+      status: 'scanned',
+      scannedAt: DateTime.now(),
+      manuallyAdded: false,
+    );
+    
+    // For incoming shipments, save to database immediately
+    if (_currentShipment.type == 'incoming') {
+      try {
+        await SupabaseConfig.client
+            .from('inventory_items')
+            .insert({
+              'inventory_id': _currentShipment.inventoryId,
+              'serial_number': shipmentItem.serialNumber,
+              'qr_code': shipmentItem.qrCode,
+              'status': 'in_stock',
+              'created_at': DateTime.now().toIso8601String(),
+            });
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Failed to save scanned item to database: $e'),
+              backgroundColor: Color(0xFFFFA726),
+            ),
+          );
+        }
+        return; // Don't add to local list if database save failed
+      }
+    }
+    
+    setState(() {
+      _shipmentItems.add(shipmentItem);
+    });
+    
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Item added with new QR code: $newQrCode',
+            style: GoogleFonts.roboto(color: Colors.white),
+          ),
+          backgroundColor: const Color(0xFF4DB6AC),
+          duration: const Duration(seconds: 3),
+        ),
       );
-      
-      setState(() {
-        _isScanning = true;
-      });
+    }
+  }
+
+  // Add manual item for incoming shipments
+  void _addIncomingManualItem() {
+    if (_shipmentItems.length >= _currentShipment.quantity) {
+      _showShipmentFullDialog();
+      return;
+    }
+    
+    // Show confirmation dialog first
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              Icon(
+                Icons.add_circle_outline,
+                color: const Color(0xFF4DB6AC),
+                size: 24,
+              ),
+              const SizedBox(width: 12),
+              Text(
+                'Add Item Manually',
+                style: GoogleFonts.roboto(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                  color: const Color(0xFF0D47A1),
+                ),
+              ),
+            ],
+          ),
+          content: Text(
+            'Add a new item to this shipment? A unique QR code will be generated automatically.',
+            style: GoogleFonts.roboto(
+              fontSize: 14,
+              color: Colors.grey[600],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(
+                'Cancel',
+                style: GoogleFonts.roboto(
+                  color: Colors.grey[600],
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+                _performManualItemAdd();
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF4DB6AC),
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+              ),
+              child: Text(
+                'Add Item',
+                style: GoogleFonts.roboto(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  // Perform the actual manual item addition
+  void _performManualItemAdd() async {
+    // Generate item ID and simple QR code format
+    final itemId = '${DateTime.now().millisecondsSinceEpoch}-${1000 + DateTime.now().microsecond}';
+    final qrCode = '${_currentShipment.inventoryId}:$itemId'; // Simple format: inventory_id:item_id
+    
+    final shipmentItem = ShipmentItem(
+      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      shipmentId: _currentShipment.id,
+      inventoryItemId: itemId, // Use the generated item ID
+      qrCode: qrCode,
+      barcode: null, // Remove barcode since it's not in the new schema
+      serialNumber: null, // Let database auto-generate if needed
+      status: 'manual',
+      scannedAt: DateTime.now(),
+      manuallyAdded: true,
+    );
+    
+    // For incoming shipments, save to database immediately
+    if (_currentShipment.type == 'incoming') {
+      try {
+        await SupabaseConfig.client
+            .from('inventory_items')
+            .insert({
+              'inventory_id': _currentShipment.inventoryId,
+              'serial_number': shipmentItem.serialNumber,
+              'qr_code': shipmentItem.qrCode,
+              'status': 'in_stock',
+              'created_at': DateTime.now().toIso8601String(),
+            });
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Failed to save item to database: $e'),
+              backgroundColor: Color(0xFFFFA726),
+            ),
+          );
+        }
+        return; // Don't add to local list if database save failed
+      }
+    }
+    
+    setState(() {
+      _shipmentItems.add(shipmentItem);
+    });
+  }
+
+  // Navigate to the existing QR scanner for outgoing items
+  Future<void> _navigateToScanner() async {
+    try {
+      // Navigate to the main QR scanner screen in shipment mode
+      final result = await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => QRScannerScreen(
+            isShipmentMode: true,
+            onItemScanned: (String itemId) {
+              // This callback will be called when an item is scanned
+              Navigator.pop(context, itemId);
+            },
+            onLocationScanned: (String locationId) {
+              // Handle location scanned - show error since we need items
+              Navigator.pop(context);
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Please scan an individual item, not a location'),
+                  backgroundColor: Colors.orange,
+                ),
+              );
+            },
+          ),
+        ),
+      );
+
+      if (result != null && result is String) {
+        // Validate the scanned item for this shipment
+        await _validateAndAddScannedItem(result);
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to start scanner: $e')),
+          SnackBar(
+            content: Text('Error navigating to scanner: $e'),
+            backgroundColor: Color(0xFFFFA726),
+          ),
         );
       }
     }
   }
 
-  void _stopScanner() {
-    _scannerController?.dispose();
-    _scannerController = null;
+  // Validate and add scanned item to shipment
+  Future<void> _validateAndAddScannedItem(String itemId) async {
     setState(() {
-      _isScanning = false;
+      _isUpdating = true;
     });
-  }
 
-  void _onItemScanned(BarcodeCapture capture) async {
-    final List<Barcode> barcodes = capture.barcodes;
-    
-    if (barcodes.isNotEmpty) {
-      final barcode = barcodes.first;
-      final code = barcode.rawValue ?? barcode.displayValue;
-      
-      if (code != null && code.isNotEmpty) {
-        // Check if this item is for the correct inventory type
-        try {
-          final response = await SupabaseConfig.client
-              .from('inventory_items')
-              .select('*, inventory(item_name)')
-              .eq('inventory_id', _currentShipment.inventoryId!)
-              .or('qr_code.eq.$code,barcode.eq.$code')
-              .single();
-          
-          final inventoryItem = InventoryItemDetail.fromJson(response);
-          await _addScannedItem(inventoryItem, code);
-          
-        } catch (e) {
-          // Item not found or wrong type
-          _showInvalidItemDialog(code);
-        }
+    try {
+      // Check if item is already selected
+      if (_shipmentItems.any((item) => item.inventoryItemId == itemId)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Item has already been added to this shipment'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+        return;
       }
+
+      // Get item details for validation
+      final response = await SupabaseConfig.client
+          .from('inventory_items')
+          .select('''
+            *,
+            inventory(item_name, inventory_number)
+          ''')
+          .eq('id', itemId)
+          .single();
+
+      final item = InventoryItemDetail.fromJson(response);
+
+      // Check if item belongs to the correct inventory
+      if (_currentShipment.inventoryId != null && item.inventoryId != _currentShipment.inventoryId) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('This item does not belong to the required inventory for this shipment'),
+              backgroundColor: Color(0xFFFFA726),
+            ),
+          );
+        }
+        return;
+      }
+
+      // Check if item is available
+      if (item.status != ItemStatus.inStock) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Item is not available for shipping (Status: ${item.status.displayName})'),
+              backgroundColor: Color(0xFFFFA726),
+            ),
+          );
+        }
+        return;
+      }
+
+      // Add the item to the shipment
+      await _addItemToShipment(itemId);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error validating scanned item: $e'),
+            backgroundColor: Color(0xFFFFA726),
+          ),
+        );
+      }
+    } finally {
+      setState(() {
+        _isUpdating = false;
+      });
     }
   }
 
+  // Add an item to the shipment
+  Future<void> _addItemToShipment(String inventoryItemId) async {
+    setState(() {
+      _isUpdating = true;
+    });
+
+    try {
+      final newShipmentItem = ShipmentItem(
+        id: DateTime.now().millisecondsSinceEpoch.toString(),
+        shipmentId: _currentShipment.id,
+        inventoryItemId: inventoryItemId,
+        status: 'selected',
+        scannedAt: DateTime.now(),
+        manuallyAdded: true,
+      );
+
+      // Add to local list
+      setState(() {
+        _shipmentItems.add(newShipmentItem);
+      });
+
+      // Update the current shipment
+      final updatedShipment = _currentShipment.copyWith(
+        items: _shipmentItems,
+        processedQuantity: _shipmentItems.length,
+      );
+
+      setState(() {
+        _currentShipment = updatedShipment;
+      });
+
+      // Show confirmation
+      _showItemAddedConfirmation();
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Item added to shipment (${_shipmentItems.length}/${_currentShipment.quantity})'),
+            backgroundColor: const Color(0xFF4DB6AC),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error adding item to shipment: $e'),
+            backgroundColor: Color(0xFFFFA726),
+          ),
+        );
+      }
+    } finally {
+      setState(() {
+        _isUpdating = false;
+      });
+    }
+  }
+
+  // Show confirmation popup at bottom of screen
+  void _showItemAddedConfirmation() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext context) {
+        return Container(
+          margin: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.1),
+                blurRadius: 10,
+                offset: const Offset(0, -2),
+              ),
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.check_circle,
+                color: Color(0xFF4DB6AC),
+                size: 48,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Item Added Successfully!',
+                style: GoogleFonts.roboto(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                  color: const Color(0xFF0D47A1),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Progress: ${_shipmentItems.length}/${_currentShipment.quantity} items',
+                style: GoogleFonts.roboto(
+                  fontSize: 14,
+                  color: Colors.grey.shade600,
+                ),
+              ),
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: () => Navigator.pop(context),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF4DB6AC),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  child: Text(
+                    'Continue',
+                    style: GoogleFonts.roboto(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  // ignore: unused_element
   Future<void> _addScannedItem(InventoryItemDetail item, String code) async {
     // Check if item already scanned
     final alreadyScanned = _shipmentItems.any((si) => 
-        si.qrCode == code || si.barcode == code);
+        si.qrCode == code);
     
     if (alreadyScanned) {
       _showAlreadyScannedDialog();
@@ -695,7 +1197,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
       shipmentId: _currentShipment.id,
       inventoryItemId: item.id,
       qrCode: item.qrCode,
-      barcode: item.barcode,
+      barcode: null, // No barcode field in new schema
       serialNumber: item.serialNumber,
       status: 'scanned',
       scannedAt: DateTime.now(),
@@ -704,149 +1206,163 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
     setState(() {
       _shipmentItems.add(shipmentItem);
     });
-    
-    // Show success feedback
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Item scanned: ${item.serialNumber ?? 'Unknown'}'),
-          backgroundColor: const Color(0xFF4DB6AC),
-          duration: const Duration(seconds: 1),
-        ),
-      );
-    }
   }
 
-  void _showManualAddDialog(StateSetter setDialogState) {
+  // Show confirmation dialog to remove an item from the shipment
+  void _showRemoveItemDialog(int itemIndex) {
+    final item = _shipmentItems[itemIndex];
+    
     showDialog(
       context: context,
       builder: (BuildContext context) {
-        return Dialog(
+        return AlertDialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          child: Container(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  'Add Item Manually',
-                  style: GoogleFonts.roboto(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600,
-                    color: const Color(0xFF0D47A1),
-                  ),
+          title: Row(
+            children: [
+              Icon(
+                Icons.delete_outline,
+                color: Color(0xFFFFA726),
+                size: 24,
+              ),
+              const SizedBox(width: 12),
+              Text(
+                'Remove Item',
+                style: GoogleFonts.roboto(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                  color: const Color(0xFF0D47A1),
                 ),
-                const SizedBox(height: 20),
-                
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF4DB6AC).withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Column(
-                    children: [
-                      Icon(
-                        Icons.qr_code,
-                        color: const Color(0xFF4DB6AC),
-                        size: 32,
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Are you sure you want to remove this item from the shipment?',
+                style: GoogleFonts.roboto(
+                  fontSize: 14,
+                  color: Colors.grey[600],
+                ),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.grey[50],
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.grey[200]!),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.qrCode ?? 'No QR Code',
+                      style: GoogleFonts.roboto(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: const Color(0xFF0D47A1),
                       ),
-                      const SizedBox(height: 8),
-                      Text(
-                        'Add item for:\n${_currentShipment.itemName}',
-                        textAlign: TextAlign.center,
-                        style: GoogleFonts.roboto(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: const Color(0xFF0D47A1),
-                        ),
-                      ),
+                    ),
+                    if (item.serialNumber != null) ...[
                       const SizedBox(height: 4),
                       Text(
-                        'A unique QR code and serial number will be automatically generated',
-                        textAlign: TextAlign.center,
+                        'Serial: ${item.serialNumber}',
                         style: GoogleFonts.roboto(
-                          fontSize: 12,
+                          fontSize: 11,
                           color: Colors.grey[600],
                         ),
                       ),
                     ],
-                  ),
-                ),
-                
-                const SizedBox(height: 20),
-                
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: () => Navigator.of(context).pop(),
-                        child: const Text('Cancel'),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: ElevatedButton(
-                        onPressed: () {
-                          Navigator.of(context).pop();
-                          _addManualItem();
-                          setDialogState(() {});
-                        },
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF4DB6AC),
-                          foregroundColor: Colors.white,
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: item.status == 'manual' 
+                                ? const Color(0xFFFFA726).withValues(alpha: 0.1)
+                                : const Color(0xFF4DB6AC).withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            item.status == 'manual' ? 'Manual' : 'Scanned',
+                            style: GoogleFonts.roboto(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w500,
+                              color: item.status == 'manual' 
+                                  ? const Color(0xFFFFA726)
+                                  : const Color(0xFF4DB6AC),
+                            ),
+                          ),
                         ),
-                        child: const Text('Add Item'),
-                      ),
+                      ],
                     ),
                   ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(
+                'Cancel',
+                style: GoogleFonts.roboto(
+                  color: Colors.grey[600],
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+                _removeItemFromShipment(itemIndex);
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.red.shade600,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+              ),
+              child: Text(
+                'Remove',
+                style: GoogleFonts.roboto(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
         );
       },
     );
   }
 
-  void _addManualItem() {
-    if (_shipmentItems.length >= _currentShipment.quantity) {
-      _showShipmentFullDialog();
-      return;
-    }
-    
-    // Generate QR code and serial number like desktop version
-    final timestamp = DateTime.now().millisecondsSinceEpoch;
-    final serialNumber = 'MANUAL-${timestamp.toString().substring(8)}'; // Use last part of timestamp
-    final qrCode = 'BOLT_INV:${_currentShipment.inventoryId}:$serialNumber';
-    
-    final shipmentItem = ShipmentItem(
-      id: timestamp.toString(),
-      shipmentId: _currentShipment.id,
-      inventoryItemId: null, // Will be set when saved to database
-      qrCode: qrCode,
-      barcode: null,
-      serialNumber: serialNumber,
-      status: 'manual',
-      scannedAt: DateTime.now(),
-      manuallyAdded: true,
-    );
-    
-    setState(() {
-      _shipmentItems.add(shipmentItem);
-    });
-    
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Item added manually with QR: $qrCode'),
-          backgroundColor: const Color(0xFF4DB6AC),
-          duration: const Duration(seconds: 2),
-        ),
-      );
+  // Remove an item from the shipment items list
+  void _removeItemFromShipment(int itemIndex) {
+    if (itemIndex >= 0 && itemIndex < _shipmentItems.length) {
+      setState(() {
+        _shipmentItems.removeAt(itemIndex);
+      });
+      
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Item removed from shipment',
+              style: GoogleFonts.roboto(color: Colors.white),
+            ),
+            backgroundColor: Colors.red.shade600,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
     }
   }
 
+  // ignore: unused_element
   void _showInventorySelectionDialog() {
     showDialog(
       context: context,
@@ -940,7 +1456,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                     Expanded(
                       child: ElevatedButton(
                         onPressed: _shipmentItems.length == _currentShipment.quantity
-                            ? () => _completeItemProcessing(false)
+                            ? () => _completeItemProcessing(_currentShipment.type == 'incoming')
                             : null,
                         style: ElevatedButton.styleFrom(
                           backgroundColor: const Color(0xFF4DB6AC),
@@ -981,7 +1497,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
       shipmentId: _currentShipment.id,
       inventoryItemId: item.id,
       qrCode: item.qrCode,
-      barcode: item.barcode,
+      barcode: null, // No barcode field in new schema
       serialNumber: item.serialNumber,
       status: 'selected',
       scannedAt: DateTime.now(),
@@ -996,7 +1512,9 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
     // Save scanned items to database before closing dialog
     await _saveScannedItemsToDatabase();
     
-    Navigator.of(context).pop(); // Close dialog and return to actions menu
+    if (mounted) {
+      Navigator.of(context).pop(); // Close dialog and return to actions menu
+    }
     
     // Don't automatically complete the shipment - let user choose from actions menu
   }
@@ -1011,7 +1529,6 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
               .insert({
                 'inventory_id': _currentShipment.inventoryId,
                 'serial_number': item.serialNumber,
-                'barcode': item.barcode,
                 'qr_code': item.qrCode,
                 'status': 'in_stock',
                 'created_at': DateTime.now().toIso8601String(),
@@ -1153,6 +1670,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
     }
   }
 
+  // ignore: unused_element
   void _showInvalidItemDialog(String code) {
     showDialog(
       context: context,
@@ -1577,43 +2095,8 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                   ),
                 ),
               ] else if (_currentShipment.status == 'processing') ...[
-                // Scan Items Button (now shows during processing phase)
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    onPressed: _isUpdating ? null : _startItemScanning,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF4DB6AC),
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      elevation: 2,
-                    ),
-                    icon: _isUpdating 
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                            ),
-                          )
-                        : const Icon(Icons.qr_code_scanner, size: 20),
-                    label: Text(
-                      _isUpdating ? 'Processing...' : 'Scan Items (${_shipmentItems.length}/${_currentShipment.quantity})',
-                      style: GoogleFonts.roboto(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ),
-                
-                // Show Complete Shipment button if all items are scanned
+                // Show Complete Shipment button if all items are processed
                 if (_shipmentItems.length == _currentShipment.quantity) ...[
-                  const SizedBox(height: 12),
                   SizedBox(
                     width: double.infinity,
                     child: ElevatedButton.icon(
@@ -1646,7 +2129,265 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 24),
                 ],
+              ],
+              
+              // Item Processing Card for incoming shipments in processing status
+              if (_currentShipment.type == 'incoming' && _currentShipment.status == 'processing') ...[
+                Container(
+                  width: double.infinity,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: const Color(0xFF4DB6AC).withValues(alpha: 0.3),
+                      width: 1.5,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.05),
+                        blurRadius: 12,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // Header
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF4DB6AC).withValues(alpha: 0.1),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Icon(
+                                Icons.inventory_2,
+                                color: const Color(0xFF4DB6AC),
+                                size: 24,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                'Process Individual Items',
+                                style: GoogleFonts.roboto(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w600,
+                                  color: const Color(0xFF0D47A1),
+                                ),
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: _shipmentItems.length == _currentShipment.quantity 
+                                    ? Color(0xFF4DB6AC).withValues(alpha: 0.1)
+                                    : const Color(0xFFFFA726).withValues(alpha: 0.1),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Text(
+                                '${_shipmentItems.length}/${_currentShipment.quantity}',
+                                style: GoogleFonts.roboto(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  color: _shipmentItems.length == _currentShipment.quantity 
+                                      ? Color(0xFF4DB6AC)
+                                      : const Color(0xFFFFA726),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        
+                        const SizedBox(height: 16),
+                        
+                        // Action Buttons
+                        Row(
+                          children: [
+                            // Scan Items Button
+                            Expanded(
+                              child: ElevatedButton.icon(
+                                onPressed: _isUpdating ? null : _startIncomingItemScanning,
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF4DB6AC),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(vertical: 12),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                                icon: const Icon(Icons.qr_code_scanner, size: 18),
+                                label: Text(
+                                  'Scan Items',
+                                  style: GoogleFonts.roboto(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            
+                            const SizedBox(width: 12),
+                            
+                            // Add Manually Button
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _isUpdating ? null : _addIncomingManualItem,
+                                style: OutlinedButton.styleFrom(
+                                  side: const BorderSide(color: Color(0xFF4DB6AC)),
+                                  padding: const EdgeInsets.symmetric(vertical: 12),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                                icon: const Icon(Icons.add, size: 18, color: Color(0xFF4DB6AC)),
+                                label: Text(
+                                  'Add Manually',
+                                  style: GoogleFonts.roboto(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    color: const Color(0xFF4DB6AC),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        
+                        // Items List
+                        if (_shipmentItems.isNotEmpty) ...[
+                          const SizedBox(height: 16),
+                          Container(
+                            decoration: BoxDecoration(
+                              color: Colors.grey[50],
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: Colors.grey[200]!),
+                            ),
+                            child: Column(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF4DB6AC).withValues(alpha: 0.1),
+                                    borderRadius: const BorderRadius.only(
+                                      topLeft: Radius.circular(8),
+                                      topRight: Radius.circular(8),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.list_alt,
+                                        color: const Color(0xFF4DB6AC),
+                                        size: 16,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        'Added Items',
+                                        style: GoogleFonts.roboto(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w600,
+                                          color: const Color(0xFF0D47A1),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                ListView.separated(
+                                  shrinkWrap: true,
+                                  physics: const NeverScrollableScrollPhysics(),
+                                  itemCount: _shipmentItems.length,
+                                  separatorBuilder: (context, index) => Divider(
+                                    height: 1,
+                                    color: Colors.grey[200],
+                                  ),
+                                  itemBuilder: (context, index) {
+                                    final item = _shipmentItems[index];
+                                    return Container(
+                                      padding: const EdgeInsets.all(12),
+                                      child: Row(
+                                        children: [
+                                          Container(
+                                            width: 32,
+                                            height: 32,
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFFFFA726).withValues(alpha: 0.1),
+                                              borderRadius: BorderRadius.circular(16),
+                                            ),
+                                            child: InkWell(
+                                              onTap: () => _showRemoveItemDialog(index),
+                                              borderRadius: BorderRadius.circular(16),
+                                              child: Icon(
+                                                Icons.delete_outline,
+                                                size: 16,
+                                                color: const Color(0xFFFFA726),
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 12),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  item.qrCode ?? 'No QR Code',
+                                                  style: GoogleFonts.roboto(
+                                                    fontSize: 13,
+                                                    fontWeight: FontWeight.w500,
+                                                    color: const Color(0xFF0D47A1),
+                                                  ),
+                                                ),
+                                                if (item.serialNumber != null) ...[
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    'Serial: ${item.serialNumber}',
+                                                    style: GoogleFonts.roboto(
+                                                      fontSize: 11,
+                                                      color: Colors.grey[600],
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                          ),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: item.status == 'manual' 
+                                                  ? const Color(0xFFFFA726).withValues(alpha: 0.1)
+                                                  : const Color(0xFF4DB6AC).withValues(alpha: 0.1),
+                                              borderRadius: BorderRadius.circular(4),
+                                            ),
+                                            child: Text(
+                                              item.status == 'manual' ? 'Manual' : 'Scanned',
+                                              style: GoogleFonts.roboto(
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.w500,
+                                                color: item.status == 'manual' 
+                                                    ? const Color(0xFFFFA726)
+                                                    : const Color(0xFF4DB6AC),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
               ],
             ],
 
@@ -1664,11 +2405,11 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
               
               // Show different buttons based on status
               if (_currentShipment.status == 'pending') ...[
-                // Select Items to Ship Button
+                // Begin Preparing Button
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton.icon(
-                    onPressed: _isUpdating ? null : _startItemScanning,
+                    onPressed: _isUpdating ? null : _beginPreparingShipment,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: const Color(0xFF4DB6AC),
                       foregroundColor: Colors.white,
@@ -1687,14 +2428,214 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                               valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
                             ),
                           )
-                        : const Icon(Icons.inventory_2, size: 20),
+                        : const Icon(Icons.play_arrow, size: 20),
                     label: Text(
-                      _isUpdating ? 'Processing...' : 'Select Items to Ship (${_shipmentItems.length}/${_currentShipment.quantity})',
+                      _isUpdating ? 'Starting...' : 'Begin Preparing',
                       style: GoogleFonts.roboto(
                         fontSize: 16,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
+                  ),
+                ),
+              ] else if (_currentShipment.status == 'preparing') ...[
+                // Items to Ship Card
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: const Color(0xFF4DB6AC).withValues(alpha: 0.3),
+                      width: 1.5,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.05),
+                        blurRadius: 8,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Card Header
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.inventory_2_outlined,
+                            color: const Color(0xFF4DB6AC),
+                            size: 24,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              'Items to Ship',
+                              style: GoogleFonts.roboto(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w600,
+                                color: const Color(0xFF0D47A1),
+                              ),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: _shipmentItems.length == _currentShipment.quantity 
+                                  ? Color(0xFF4DB6AC).withValues(alpha: 0.1)
+                                  : const Color(0xFFFFA726).withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              '${_shipmentItems.length}/${_currentShipment.quantity}',
+                              style: GoogleFonts.roboto(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: _shipmentItems.length == _currentShipment.quantity 
+                                    ? Color(0xFF4DB6AC)
+                                    : const Color(0xFFFFA726),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      
+                      const SizedBox(height: 12),
+                      
+                      // Item Details
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.grey.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Inventory Item: ${_currentShipment.itemName ?? 'Unknown Item'}',
+                              style: GoogleFonts.roboto(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: const Color(0xFF0D47A1),
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Required Quantity: ${_currentShipment.quantity}',
+                              style: GoogleFonts.roboto(
+                                fontSize: 13,
+                                color: Colors.grey.shade600,
+                              ),
+                            ),
+                            if (_shipmentItems.isNotEmpty) ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                'Selected Items:',
+                                style: GoogleFonts.roboto(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                  color: const Color(0xFF0D47A1),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              ...(_shipmentItems.take(3).map((item) => Padding(
+                                padding: const EdgeInsets.only(left: 8, top: 2),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      Icons.check_circle,
+                                      size: 14,
+                                      color: Color(0xFF4DB6AC),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        item.serialNumber ?? 'Item ${item.inventoryItemId?.substring(0, 8) ?? 'Unknown'}...',
+                                        style: GoogleFonts.roboto(
+                                          fontSize: 12,
+                                          color: Colors.grey.shade700,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ))),
+                              if (_shipmentItems.length > 3) ...[
+                                Padding(
+                                  padding: const EdgeInsets.only(left: 8, top: 2),
+                                  child: Text(
+                                    '... and ${_shipmentItems.length - 3} more',
+                                    style: GoogleFonts.roboto(
+                                      fontSize: 12,
+                                      color: Colors.grey.shade600,
+                                      fontStyle: FontStyle.italic,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ],
+                        ),
+                      ),
+                      
+                      const SizedBox(height: 16),
+                      
+                      // Action Buttons
+                      Row(
+                        children: [
+                          // Manual Selection Button
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              onPressed: _isUpdating ? null : _navigateToManualSelection,
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFF4DB6AC),
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                              ),
+                              icon: const Icon(Icons.touch_app, size: 18),
+                              label: Text(
+                                'Add Manually',
+                                style: GoogleFonts.roboto(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                          
+                          const SizedBox(width: 12),
+                          
+                          // Scan Items Button
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              onPressed: _isUpdating ? null : _navigateToScanner,
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.orange,
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                              ),
+                              icon: const Icon(Icons.qr_code_scanner, size: 18),
+                              label: Text(
+                                'Scan Items',
+                                style: GoogleFonts.roboto(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
                 

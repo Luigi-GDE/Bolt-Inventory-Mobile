@@ -373,7 +373,18 @@ class _InvoiceItem extends StatelessWidget {
 }
 
 class QRScannerScreen extends StatefulWidget {
-  const QRScannerScreen({super.key});
+  final Function(String itemId)? onItemScanned;
+  final Function(String locationId)? onLocationScanned;
+  final bool isShipmentMode;
+  final bool isIncomingShipment; // New parameter to identify incoming shipments
+  
+  const QRScannerScreen({
+    super.key,
+    this.onItemScanned,
+    this.onLocationScanned,
+    this.isShipmentMode = false,
+    this.isIncomingShipment = false,
+  });
   
   @override
   State<QRScannerScreen> createState() => _QRScannerScreenState();
@@ -470,52 +481,90 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
               .maybeSingle();
           
           if (locationResponse != null) {
-            // Location QR code found - navigate to Stock Overview
+            // Location QR code found
             if (mounted) {
               setState(() {
                 _isProcessing = false;
+                _isScannerActive = false; // Reset scanner state
               });
             }
             
             _animationController.stop();
             _scannerController?.stop();
             
-            final location = Location.fromJson(locationResponse);
-            _showLocationDetailsDialog(location);
+            if (widget.isShipmentMode && widget.onLocationScanned != null) {
+              // In shipment mode, call the callback for location
+              final location = Location.fromJson(locationResponse);
+              widget.onLocationScanned!(location.id);
+            } else {
+              // Normal mode - show location details dialog
+              final location = Location.fromJson(locationResponse);
+              _showLocationDetailsDialog(location);
+            }
+            return;
+          }
+          
+          // For incoming shipments, accept any code without validation
+          if (widget.isIncomingShipment && widget.onItemScanned != null) {
+            if (mounted) {
+              setState(() {
+                _isProcessing = false;
+                _isScannerActive = false;
+              });
+            }
+            
+            _animationController.stop();
+            _scannerController?.stop();
+            
+            // Pass the raw scanned code directly to the callback
+            widget.onItemScanned!(code);
             return;
           }
           
           // If not a location QR code, check for individual items
-          final response = await SupabaseConfig.client
-              .from('inventory_items')
-              .select('''
-                *,
-                inventory(item_name, inventory_number)
-              ''')
-              .or('barcode.eq.$code,qr_code.eq.$code')
-              .single();
+          final response = await _findItemByCode(code);
           
-          final item = InventoryItemDetail.fromJson(response);
-          
-          if (mounted) {
-            setState(() {
-              _isProcessing = false;
-            });
+          if (response != null) {
+            final item = InventoryItemDetail.fromJson(response);
+            
+            if (mounted) {
+              setState(() {
+                _isProcessing = false;
+                _isScannerActive = false; // Reset scanner state
+              });
+            }
+            
+            _animationController.stop();
+            _scannerController?.stop();
+            
+            if (widget.isShipmentMode && widget.onItemScanned != null) {
+              // In shipment mode, call the callback for item
+              widget.onItemScanned!(item.id);
+            } else {
+              // Normal mode - show item details dialog
+              _showItemDetailsDialog(item);
+            }
+          } else {
+            // Item not found
+            if (mounted) {
+              setState(() {
+                _isProcessing = false;
+                _isScannerActive = false; // Reset scanner state
+              });
+            }
+            _animationController.stop();
+            _scannerController?.stop(); // Stop scanner to prevent multiple popups
+            _showNotRecognizedDialog(code);
           }
-          
-          _animationController.stop();
-          _scannerController?.stop();
-          
-          // Individual item found - show details popup
-          _showItemDetailsDialog(item);
         } catch (e) {
           if (mounted) {
             setState(() {
               _isProcessing = false;
+              _isScannerActive = false; // Reset scanner state
             });
           }
           _animationController.stop();
-          // Item not found - show not recognized popup
+          _scannerController?.stop(); // Stop scanner to prevent multiple popups
           _showNotRecognizedDialog(code);
         }
       }
@@ -526,9 +575,11 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
     if (mounted) {
       setState(() {
         _isProcessing = false;
+        _isScannerActive = true; // Set scanner as active when restarting
       });
     }
     _animationController.reset();
+    _animationController.repeat();
     _scannerController?.start();
   }
 
@@ -587,6 +638,149 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
         );
       },
     );
+  }
+
+  // Method to find item by code with comprehensive search
+  Future<Map<String, dynamic>?> _findItemByCode(String code) async {
+    try {
+      // First try exact match with qr_code (no barcode field in new schema)
+      var response = await SupabaseConfig.client
+          .from('inventory_items')
+          .select('''
+            *,
+            inventory(item_name, inventory_number)
+          ''')
+          .eq('qr_code', code)
+          .maybeSingle();
+      
+      if (response != null) {
+        return response;
+      }
+      
+      // Try to parse new format: inventory_id:item_id
+      if (code.contains(':')) {
+        final parts = code.split(':');
+        if (parts.length == 2) {
+          final inventoryId = parts[0];
+          final itemId = parts[1];
+          
+          // Try as inventory item ID
+          response = await SupabaseConfig.client
+              .from('inventory_items')
+              .select('''
+                *,
+                inventory(item_name, inventory_number)
+              ''')
+              .eq('id', itemId)
+              .maybeSingle();
+          
+          if (response != null) {
+            return response;
+          }
+          
+          // Try finding by inventory_id and any matching identifier
+          response = await SupabaseConfig.client
+              .from('inventory_items')
+              .select('''
+                *,
+                inventory(item_name, inventory_number)
+              ''')
+              .eq('inventory_id', inventoryId)
+              .or('id.eq.$itemId,serial_number.eq.$itemId')
+              .maybeSingle();
+          
+          if (response != null) {
+            return response;
+          }
+        }
+      }
+      
+      // Try serial number match directly
+      response = await SupabaseConfig.client
+          .from('inventory_items')
+          .select('''
+            *,
+            inventory(item_name, inventory_number)
+          ''')
+          .eq('serial_number', code)
+          .maybeSingle();
+      
+      if (response != null) {
+        return response;
+      }
+      
+      // Try as inventory item ID directly (for UUID format codes)
+      if (code.contains('-') && code.length >= 20) {
+        response = await SupabaseConfig.client
+            .from('inventory_items')
+            .select('''
+              *,
+              inventory(item_name, inventory_number)
+            ''')
+            .eq('id', code)
+            .maybeSingle();
+      }
+      
+      // Legacy support: Try to parse old BOLT_INV format for backward compatibility
+      if (code.startsWith('BOLT_INV:')) {
+        final parts = code.split(':');
+        if (parts.length >= 2) {
+          // Try each part as a potential identifier
+          for (int i = 1; i < parts.length; i++) {
+            final identifier = parts[i];
+            
+            // Try as inventory item ID (UUID)
+            if (identifier.contains('-') && identifier.length >= 20) {
+              response = await SupabaseConfig.client
+                  .from('inventory_items')
+                  .select('''
+                    *,
+                    inventory(item_name, inventory_number)
+                  ''')
+                  .eq('id', identifier)
+                  .maybeSingle();
+              
+              if (response != null) {
+                return response;
+              }
+              
+              // Try as inventory ID (parent inventory)
+              response = await SupabaseConfig.client
+                  .from('inventory_items')
+                  .select('''
+                    *,
+                    inventory(item_name, inventory_number)
+                  ''')
+                  .eq('inventory_id', identifier)
+                  .maybeSingle();
+              
+              if (response != null) {
+                return response;
+              }
+            }
+            
+            // Try as serial number
+            response = await SupabaseConfig.client
+                .from('inventory_items')
+                .select('''
+                  *,
+                  inventory(item_name, inventory_number)
+                ''')
+                .eq('serial_number', identifier)
+                .maybeSingle();
+            
+            if (response != null) {
+              return response;
+            }
+          }
+        }
+      }
+      
+      return response;
+    } catch (e) {
+      // Log error finding item by code
+      return null;
+    }
   }
 
   void _showItemDetailsDialog(InventoryItemDetail item) {
@@ -659,9 +853,6 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
                       ],
                       if (item.qrCode != null) ...[
                         _buildDetailRow('QR Code', item.qrCode!),
-                      ],
-                      if (item.barcode != null) ...[
-                        _buildDetailRow('Barcode', item.barcode!),
                       ],
                       _buildDetailRow('Status', item.status.displayName),
                     ],
