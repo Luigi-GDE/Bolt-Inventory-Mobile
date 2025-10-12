@@ -2,7 +2,7 @@ import 'shipment_item.dart';
 
 class Shipment {
   final String id;
-  final String? inventoryId;
+  final String? inventoryId; // Kept for backward compatibility with detail page
   final String? supplierId;
   final String? customerId;
   final int quantity;
@@ -23,7 +23,7 @@ class Shipment {
 
   Shipment({
     required this.id,
-    this.inventoryId,
+    this.inventoryId, // Will be null in new schema but kept for compatibility
     this.supplierId,
     this.customerId,
     required this.quantity,
@@ -43,7 +43,7 @@ class Shipment {
   factory Shipment.fromJson(Map<String, dynamic> json) {
     return Shipment(
       id: json['id'] as String,
-      inventoryId: json['inventory_id'] as String?,
+      inventoryId: json['inventory_id'] as String?, // Will be null in new schema
       supplierId: json['supplier_id'] as String?,
       customerId: json['customer_id'] as String?,
       quantity: json['quantity'] as int,
@@ -68,7 +68,6 @@ class Shipment {
   Map<String, dynamic> toJson() {
     return {
       'id': id,
-      'inventory_id': inventoryId,
       'supplier_id': supplierId,
       'customer_id': customerId,
       'quantity': quantity,
@@ -76,6 +75,7 @@ class Shipment {
       'status': status,
       'shipment_date': shipmentDate.toIso8601String(),
       'created_at': createdAt.toIso8601String(),
+      // Note: inventory_id is not included as it doesn't exist in new schema
     };
   }
 

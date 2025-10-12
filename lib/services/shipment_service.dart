@@ -1,7 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/shipment.dart';
-import 'inventory_service.dart';
 
 class ShipmentService {
   final SupabaseClient _supabase = Supabase.instance.client;
@@ -13,20 +12,14 @@ class ShipmentService {
           .from('shipments')
           .select('''
             *,
-            inventory!shipments_inventory_id_fkey(item_name),
-            suppliers!shipments_supplier_id_fkey(name),
-            customers!shipments_customer_id_fkey(name)
+            suppliers(name),
+            customers(name)
           ''')
           .order('created_at', ascending: false);
 
       return response.map<Shipment>((json) {
         // Add joined data to the JSON before creating the Shipment
         final shipmentJson = Map<String, dynamic>.from(json);
-        
-        // Add inventory item name
-        if (json['inventory'] != null) {
-          shipmentJson['item_name'] = json['inventory']['item_name'];
-        }
         
         // Add supplier name
         if (json['suppliers'] != null) {
@@ -54,19 +47,14 @@ class ShipmentService {
           .from('shipments')
           .select('''
             *,
-            inventory!shipments_inventory_id_fkey(item_name),
-            suppliers!shipments_supplier_id_fkey(name),
-            customers!shipments_customer_id_fkey(name)
+            suppliers(name),
+            customers(name)
           ''')
           .eq('type', type)
           .order('created_at', ascending: false);
 
       return response.map<Shipment>((json) {
         final shipmentJson = Map<String, dynamic>.from(json);
-        
-        if (json['inventory'] != null) {
-          shipmentJson['item_name'] = json['inventory']['item_name'];
-        }
         
         if (json['suppliers'] != null) {
           shipmentJson['supplier_name'] = json['suppliers']['name'];
@@ -101,18 +89,13 @@ class ShipmentService {
           .from('shipments')
           .select('''
             *,
-            inventory!shipments_inventory_id_fkey(item_name),
-            suppliers!shipments_supplier_id_fkey(name),
-            customers!shipments_customer_id_fkey(name)
+            suppliers(name),
+            customers(name)
           ''')
           .eq('id', id)
           .single();
 
       final shipmentJson = Map<String, dynamic>.from(response);
-      
-      if (response['inventory'] != null) {
-        shipmentJson['item_name'] = response['inventory']['item_name'];
-      }
       
       if (response['suppliers'] != null) {
         shipmentJson['supplier_name'] = response['suppliers']['name'];
@@ -135,19 +118,14 @@ class ShipmentService {
           .from('shipments')
           .select('''
             *,
-            inventory!shipments_inventory_id_fkey(item_name),
-            suppliers!shipments_supplier_id_fkey(name),
-            customers!shipments_customer_id_fkey(name)
+            suppliers(name),
+            customers(name)
           ''')
-          .or('inventory.item_name.ilike.%$searchTerm%,suppliers.name.ilike.%$searchTerm%,customers.name.ilike.%$searchTerm%,type.ilike.%$searchTerm%,status.ilike.%$searchTerm%')
+          .or('suppliers.name.ilike.%$searchTerm%,customers.name.ilike.%$searchTerm%,type.ilike.%$searchTerm%,status.ilike.%$searchTerm%')
           .order('created_at', ascending: false);
 
       return response.map<Shipment>((json) {
         final shipmentJson = Map<String, dynamic>.from(json);
-        
-        if (json['inventory'] != null) {
-          shipmentJson['item_name'] = json['inventory']['item_name'];
-        }
         
         if (json['suppliers'] != null) {
           shipmentJson['supplier_name'] = json['suppliers']['name'];
@@ -180,26 +158,14 @@ class ShipmentService {
   /// Update shipment status and sync inventory quantities
   Future<void> updateShipmentStatusWithSync(String shipmentId, String newStatus) async {
     try {
-      // First get the shipment to find the inventory ID
-      final shipmentResponse = await _supabase
-          .from('shipments')
-          .select('inventory_id')
-          .eq('id', shipmentId)
-          .single();
-      
-      final inventoryId = shipmentResponse['inventory_id'] as String?;
-      
       // Update the shipment status
       await _supabase
           .from('shipments')
           .update({'status': newStatus})
           .eq('id', shipmentId);
       
-      // If the shipment is completed and involves a per-item tracked inventory, sync quantities
-      if (newStatus == 'complete' && inventoryId != null) {
-        final inventoryService = InventoryService();
-        await inventoryService.syncInventoryQuantity(inventoryId);
-      }
+      // Note: In the new schema, inventory quantity syncing is handled differently
+      // through the shipment_items table and should be done separately if needed
     } catch (e) {
       throw Exception('Failed to update shipment status: $e');
     }

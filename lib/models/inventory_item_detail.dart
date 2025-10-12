@@ -2,7 +2,6 @@ class InventoryItemDetail {
   final String id;
   final String inventoryId;
   final String? serialNumber;
-  final String? barcode;
   final String? qrCode;
   final ItemStatus status;
   final DateTime createdAt;
@@ -14,7 +13,6 @@ class InventoryItemDetail {
     required this.id,
     required this.inventoryId,
     this.serialNumber,
-    this.barcode,
     this.qrCode,
     required this.status,
     required this.createdAt,
@@ -27,7 +25,6 @@ class InventoryItemDetail {
       id: json['id'] as String,
       inventoryId: json['inventory_id'] as String,
       serialNumber: json['serial_number'] as String?,
-      barcode: json['barcode'] as String?,
       qrCode: json['qr_code'] as String?,
       status: ItemStatus.fromString(json['status'] as String),
       createdAt: DateTime.parse(json['created_at'] as String),
@@ -41,7 +38,6 @@ class InventoryItemDetail {
       'id': id,
       'inventory_id': inventoryId,
       'serial_number': serialNumber,
-      'barcode': barcode,
       'qr_code': qrCode,
       'status': status.value,
       'created_at': createdAt.toIso8601String(),
@@ -52,7 +48,6 @@ class InventoryItemDetail {
     String? id,
     String? inventoryId,
     String? serialNumber,
-    String? barcode,
     String? qrCode,
     ItemStatus? status,
     DateTime? createdAt,
@@ -63,7 +58,6 @@ class InventoryItemDetail {
       id: id ?? this.id,
       inventoryId: inventoryId ?? this.inventoryId,
       serialNumber: serialNumber ?? this.serialNumber,
-      barcode: barcode ?? this.barcode,
       qrCode: qrCode ?? this.qrCode,
       status: status ?? this.status,
       createdAt: createdAt ?? this.createdAt,
@@ -72,32 +66,32 @@ class InventoryItemDetail {
     );
   }
 
-  bool get isScannable => qrCode != null || barcode != null;
+  bool get isScannable => qrCode != null;
 
-  String? get primaryIdentifier => qrCode ?? barcode ?? serialNumber;
+  String? get primaryIdentifier => qrCode ?? serialNumber;
 
   String get displayName => itemName ?? 'Item $inventoryNumber';
 }
 
 enum ItemStatus {
   inStock,
-  outOfStock, 
   reserved,
+  shipped,
   damaged,
-  maintenance;
+  lost;
 
   String get value {
     switch (this) {
       case ItemStatus.inStock:
         return 'in_stock';
-      case ItemStatus.outOfStock:
-        return 'out_of_stock';
       case ItemStatus.reserved:
         return 'reserved';
+      case ItemStatus.shipped:
+        return 'shipped';
       case ItemStatus.damaged:
         return 'damaged';
-      case ItemStatus.maintenance:
-        return 'maintenance';
+      case ItemStatus.lost:
+        return 'lost';
     }
   }
 
@@ -105,14 +99,14 @@ enum ItemStatus {
     switch (value) {
       case 'in_stock':
         return ItemStatus.inStock;
-      case 'out_of_stock':
-        return ItemStatus.outOfStock;
       case 'reserved':
         return ItemStatus.reserved;
+      case 'shipped':
+        return ItemStatus.shipped;
       case 'damaged':
         return ItemStatus.damaged;
-      case 'maintenance':
-        return ItemStatus.maintenance;
+      case 'lost':
+        return ItemStatus.lost;
       default:
         return ItemStatus.inStock;
     }
@@ -122,14 +116,14 @@ enum ItemStatus {
     switch (this) {
       case ItemStatus.inStock:
         return 'In Stock';
-      case ItemStatus.outOfStock:
-        return 'Out of Stock';
       case ItemStatus.reserved:
         return 'Reserved';
+      case ItemStatus.shipped:
+        return 'Shipped';
       case ItemStatus.damaged:
         return 'Damaged';
-      case ItemStatus.maintenance:
-        return 'Maintenance';
+      case ItemStatus.lost:
+        return 'Lost';
     }
   }
 

@@ -294,9 +294,6 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                       if (item.qrCode != null) ...[
                         _buildDetailRow('QR Code', item.qrCode!),
                       ],
-                      if (item.barcode != null) ...[
-                        _buildDetailRow('Barcode', item.barcode!),
-                      ],
                       _buildDetailRow('Status', item.status.displayName),
                     ],
                   ),

@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/shipment.dart';
 import '../services/shipment_service.dart';
+import '../services/inventory_service.dart';
 import 'shipment_detail_page.dart';
 
 class ShipmentsPage extends StatefulWidget {
@@ -13,6 +15,7 @@ class ShipmentsPage extends StatefulWidget {
 
 class _ShipmentsPageState extends State<ShipmentsPage> with TickerProviderStateMixin {
   final ShipmentService _shipmentService = ShipmentService();
+  final InventoryService _inventoryService = InventoryService();
   final TextEditingController _searchController = TextEditingController();
   
   late TabController _tabController;
@@ -704,27 +707,10 @@ class _ShipmentsPageState extends State<ShipmentsPage> with TickerProviderStateM
             ),
             const SizedBox(height: 16),
 
-            // Item name
-            if (shipment.itemName != null) ...[
-              Text(
-                'Item',
-                style: GoogleFonts.roboto(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                  color: Colors.grey.shade600,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                shipment.itemName!,
-                style: GoogleFonts.roboto(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                  color: const Color(0xFF0D47A1),
-                ),
-              ),
-              const SizedBox(height: 12),
-            ],
+            // Items list with categorization
+            _buildShipmentItemsSection(shipment),
+
+            const SizedBox(height: 16),
 
             // Details row
             Row(
@@ -1038,5 +1024,269 @@ class _ShipmentsPageState extends State<ShipmentsPage> with TickerProviderStateM
         ),
       ],
     );
+  }
+
+  /// Build the items section that categorizes and displays shipment items
+  Widget _buildShipmentItemsSection(Shipment shipment) {
+    return FutureBuilder<Map<String, dynamic>>(
+      future: _loadAndCategorizeShipmentItems(shipment.id),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Items',
+                style: GoogleFonts.roboto(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: Colors.grey.shade600,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Row(
+                  children: [
+                    SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    SizedBox(width: 12),
+                    Text('Loading items...'),
+                  ],
+                ),
+              ),
+            ],
+          );
+        }
+
+        if (snapshot.hasError || !snapshot.hasData) {
+          // Fallback to legacy display if items can't be loaded
+          if (shipment.itemName != null) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Item',
+                  style: GoogleFonts.roboto(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: Colors.grey.shade600,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  shipment.itemName!,
+                  style: GoogleFonts.roboto(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    color: const Color(0xFF0D47A1),
+                  ),
+                ),
+              ],
+            );
+          }
+          return const SizedBox.shrink();
+        }
+
+        final data = snapshot.data!;
+        final groupedItems = data['items'] as Map<String, int>;
+        
+        if (groupedItems.isEmpty) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Items',
+                style: GoogleFonts.roboto(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: Colors.grey.shade600,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  'No items found',
+                  style: GoogleFonts.roboto(
+                    fontSize: 14,
+                    color: Colors.grey.shade600,
+                  ),
+                ),
+              ),
+            ],
+          );
+        }
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Items',
+              style: GoogleFonts.roboto(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: Colors.grey.shade600,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Container(
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.grey.shade200),
+              ),
+              child: Column(
+                children: [
+                  // Table header
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade50,
+                      borderRadius: const BorderRadius.only(
+                        topLeft: Radius.circular(8),
+                        topRight: Radius.circular(8),
+                      ),
+                      border: Border(
+                        bottom: BorderSide(color: Colors.grey.shade200),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Item Name',
+                            style: GoogleFonts.roboto(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.grey.shade700,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          'Quantity',
+                          style: GoogleFonts.roboto(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.grey.shade700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  // Table rows
+                  ...groupedItems.entries.map((entry) {
+                    final isLast = entry == groupedItems.entries.last;
+                    return Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      decoration: BoxDecoration(
+                        border: isLast 
+                            ? null 
+                            : Border(bottom: BorderSide(color: Colors.grey.shade100)),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              entry.key,
+                              style: GoogleFonts.roboto(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w500,
+                                color: const Color(0xFF0D47A1),
+                              ),
+                            ),
+                          ),
+                          Text(
+                            '${entry.value}',
+                            style: GoogleFonts.roboto(
+                              fontSize: 14,
+                              fontWeight: FontWeight.bold,
+                              color: const Color(0xFF4DB6AC),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  /// Load shipment items and categorize them by name with total quantities
+  Future<Map<String, dynamic>> _loadAndCategorizeShipmentItems(String shipmentId) async {
+    try {
+      debugPrint('Loading shipment items for shipment ID: $shipmentId');
+      
+      // Query the shipment_items table directly to avoid model conflicts
+      final response = await Supabase.instance.client
+          .from('shipment_items')
+          .select('*')
+          .eq('shipment_id', shipmentId)
+          .order('created_at', ascending: true);
+      
+      debugPrint('Loaded ${response.length} shipment items');
+      
+      if (response.isEmpty) {
+        return {'items': <String, int>{}};
+      }
+      
+      // Get unique item names from shipment items
+      final itemNames = response
+          .map((item) => item['item_name'] as String)
+          .toSet()
+          .toList();
+      debugPrint('Unique item names: $itemNames');
+      
+      // Fetch inventory items to get their tracking types
+      final inventoryItems = await _inventoryService.getInventoryItemsByNames(itemNames);
+      debugPrint('Found ${inventoryItems.length} matching inventory items');
+      
+      // Create a map of item name to tracking type
+      final trackingTypeMap = <String, String>{};
+      for (final inventoryItem in inventoryItems) {
+        trackingTypeMap[inventoryItem.itemName] = inventoryItem.trackingType;
+        debugPrint('${inventoryItem.itemName} -> tracking type: ${inventoryItem.trackingType}');
+      }
+      
+      // Group items by name and sum quantities
+      final groupedItems = <String, int>{};
+      
+      for (final item in response) {
+        final itemName = item['item_name'] as String;
+        final quantity = item['quantity'] as int;
+        final trackingType = trackingTypeMap[itemName] ?? 'location'; // Default to location/bulk
+        
+        if (groupedItems.containsKey(itemName)) {
+          groupedItems[itemName] = groupedItems[itemName]! + quantity;
+        } else {
+          groupedItems[itemName] = quantity;
+        }
+        
+        debugPrint('Item "$itemName" ($trackingType): qty $quantity -> total: ${groupedItems[itemName]}');
+      }
+      
+      debugPrint('Final grouped items: $groupedItems');
+      
+      return {'items': groupedItems};
+    } catch (e) {
+      debugPrint('Error loading shipment items: $e');
+      return {'items': <String, int>{}};
+    }
   }
 }

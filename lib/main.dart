@@ -293,8 +293,8 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
             return;
           }
           
-          // For incoming shipments, accept any code without validation
-          if (widget.isIncomingShipment && widget.onItemScanned != null) {
+          // For shipment mode (both incoming and outgoing), accept any code without validation
+          if (widget.isShipmentMode && widget.onItemScanned != null) {
             if (mounted) {
               setState(() {
                 _isProcessing = false;
@@ -310,7 +310,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
             return;
           }
           
-          // If not a location QR code, check for individual items
+          // If not in shipment mode, check for individual items
           final response = await _findItemByCode(code);
           
           if (response != null) {
@@ -326,13 +326,8 @@ class _QRScannerScreenState extends State<QRScannerScreen> with SingleTickerProv
             _animationController.stop();
             _scannerController?.stop();
             
-            if (widget.isShipmentMode && widget.onItemScanned != null) {
-              // In shipment mode, call the callback for item
-              widget.onItemScanned!(item.id);
-            } else {
-              // Normal mode - show item details dialog
-              _showItemDetailsDialog(item);
-            }
+            // Normal mode - show item details dialog
+            _showItemDetailsDialog(item);
           } else {
             // Item not found
             if (mounted) {

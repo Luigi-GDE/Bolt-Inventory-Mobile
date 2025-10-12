@@ -29,7 +29,7 @@ class InventoryItemDetailService {
           .eq('inventory_id', inventoryId);
 
       if (searchTerm != null && searchTerm.isNotEmpty) {
-        query = query.or('serial_number.ilike.%$searchTerm%,barcode.ilike.%$searchTerm%,qr_code.ilike.%$searchTerm%');
+        query = query.or('serial_number.ilike.%$searchTerm%,qr_code.ilike.%$searchTerm%');
       }
 
       if (statusFilter != null) {
@@ -151,30 +151,20 @@ class _IndividualItemsPageState extends State<IndividualItemsPage> {
     switch (status) {
       case ItemStatus.inStock:
         return 'In Stock';
-      case ItemStatus.outOfStock:
-        return 'Out of Stock';
       case ItemStatus.reserved:
         return 'Reserved';
+      case ItemStatus.shipped:
+        return 'Shipped';
       case ItemStatus.damaged:
         return 'Damaged';
-      case ItemStatus.maintenance:
-        return 'Maintenance';
+      case ItemStatus.lost:
+        return 'Lost';
     }
   }
 
   Color _getStatusColor(ItemStatus status) {
-    switch (status) {
-      case ItemStatus.inStock:
-        return const Color(0xFF4DB6AC); // Primary teal
-      case ItemStatus.outOfStock:
-        return const Color(0xFF0D47A1); // Deep blue
-      case ItemStatus.reserved:
-        return const Color(0xFFFFA726); // Secondary orange
-      case ItemStatus.damaged:
-        return const Color(0xFF0D47A1); // Deep blue
-      case ItemStatus.maintenance:
-        return const Color(0xFFFFA726); // Secondary orange
-    }
+    // All statuses use the same teal blue color
+    return const Color(0xFF4DB6AC);
   }
 
   Widget _buildIndividualItemCard(InventoryItemDetail item, {bool isHighlighted = false}) {
@@ -277,23 +267,6 @@ class _IndividualItemsPageState extends State<IndividualItemsPage> {
                       const SizedBox(width: 6),
                       Text(
                         'S/N: ${item.serialNumber}',
-                        style: GoogleFonts.roboto(
-                          fontSize: 12,
-                          color: Colors.grey.shade600,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                ],
-                
-                if (item.barcode?.isNotEmpty == true) ...[
-                  Row(
-                    children: [
-                      Icon(Icons.qr_code_scanner, size: 14, color: Colors.grey.shade500),
-                      const SizedBox(width: 6),
-                      Text(
-                        'Barcode: ${item.barcode}',
                         style: GoogleFonts.roboto(
                           fontSize: 12,
                           color: Colors.grey.shade600,
@@ -417,8 +390,6 @@ class _IndividualItemsPageState extends State<IndividualItemsPage> {
                       _buildDetailRow('Inventory #', item.inventoryNumber ?? 'N/A'),
                       if (item.serialNumber?.isNotEmpty == true)
                         _buildDetailRow('Serial Number', item.serialNumber!),
-                      if (item.barcode?.isNotEmpty == true)
-                        _buildDetailRow('Barcode', item.barcode!),
                       if (item.qrCode?.isNotEmpty == true)
                         _buildDetailRow('QR Code', item.qrCode!),
                       _buildDetailRow('Created', _formatDate(item.createdAt)),

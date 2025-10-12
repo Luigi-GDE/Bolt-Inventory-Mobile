@@ -8,7 +8,7 @@ import '../models/inventory_item.dart';
 import '../services/shipment_service.dart';
 import '../services/inventory_service.dart';
 import '../config/supabase_config.dart';
-import 'individual_items_page.dart';
+import 'individual_items_page.dart' as individual_pages;
 import '../main.dart';
 
 class ShipmentDetailPage extends StatefulWidget {
@@ -39,7 +39,11 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
   // Bulk/Location tracking state
   String? _inventoryTrackingType; // 'location' or 'per_item'
   int _bulkProcessedQuantity = 0; // For location-based tracking
-  bool _isLoadingTrackingType = true;
+  
+  // Dynamic processing state for new hybrid system
+  List<Map<String, dynamic>> _actualShipmentItems = [];
+  final Map<String, Map<String, dynamic>> _processingProgress = {};
+  bool _isLoadingShipmentItems = false;
 
   @override
   void initState() {
@@ -51,6 +55,9 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
     
     // Load inventory tracking type
     _loadInventoryTrackingType();
+    
+    // Load actual shipment items from new schema
+    _loadActualShipmentItems();
   }
 
   // Load the tracking type for the inventory item
@@ -65,18 +72,199 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
             
         setState(() {
           _inventoryTrackingType = response['tracking_type'] as String;
-          _isLoadingTrackingType = false;
         });
       } else {
         setState(() {
           _inventoryTrackingType = 'per_item'; // Default fallback
-          _isLoadingTrackingType = false;
         });
       }
     } catch (e) {
       setState(() {
         _inventoryTrackingType = 'per_item'; // Default fallback
-        _isLoadingTrackingType = false;
+      });
+    }
+  }
+
+  // Load actual shipment items from the new schema and categorize them
+  Future<void> _loadActualShipmentItems() async {
+    setState(() {
+      _isLoadingShipmentItems = true;
+    });
+    
+    try {
+      // Query shipment_items table directly
+      final response = await SupabaseConfig.client
+          .from('shipment_items')
+          .select('*')
+          .eq('shipment_id', _currentShipment.id)
+          .order('created_at', ascending: true);
+
+      if (response.isEmpty) {
+        // Fallback: If no shipment_items exist yet, create default structure from shipment metadata
+        await _createDefaultShipmentItemStructure();
+        return;
+      }
+
+      // Get unique item names for inventory lookup
+      final itemNames = response
+          .map((item) => item['item_name'] as String)
+          .toSet()
+          .toList();
+
+      // Fetch inventory items to get tracking types
+      final inventoryItems = await _inventoryService.getInventoryItemsByNames(itemNames);
+      
+      // Create tracking type map
+      final trackingTypeMap = <String, String>{};
+      for (final inventoryItem in inventoryItems) {
+        trackingTypeMap[inventoryItem.itemName] = inventoryItem.trackingType;
+      }
+
+      // Group and categorize items by name and tracking type
+      final Map<String, Map<String, dynamic>> groupedItems = {};
+      
+      for (final item in response) {
+        final itemName = item['item_name'] as String;
+        final quantity = item['quantity'] as int;
+        final trackingType = trackingTypeMap[itemName] ?? 'location';
+        
+        if (groupedItems.containsKey(itemName)) {
+          groupedItems[itemName]!['quantity'] += quantity;
+        } else {
+          groupedItems[itemName] = {
+            'itemName': itemName,
+            'quantity': quantity,
+            'trackingType': trackingType,
+            'processedQuantity': 0, // How much has been processed
+          };
+        }
+      }
+
+      setState(() {
+        _actualShipmentItems = groupedItems.values.toList();
+        
+        // Initialize processing progress for each item based on shipment status
+        for (final item in _actualShipmentItems) {
+          final itemName = item['itemName'] as String;
+          final totalQuantity = item['quantity'] as int;
+          
+          // For completed shipments (in_transit, delivered, complete), set as fully processed
+          if (_currentShipment.status == 'in_transit' || 
+              _currentShipment.status == 'delivered' || 
+              _currentShipment.status == 'complete') {
+            _processingProgress[itemName] = {
+              'processedQuantity': totalQuantity,
+              'isComplete': true,
+            };
+          } else {
+            // For ongoing shipments, start with zero progress
+            _processingProgress[itemName] = {
+              'processedQuantity': 0,
+              'isComplete': false,
+            };
+          }
+        }
+        _isLoadingShipmentItems = false;
+      });
+    } catch (e) {
+      setState(() {
+        _actualShipmentItems = [];
+        _isLoadingShipmentItems = false;
+      });
+      debugPrint('Error loading shipment items: $e');
+    }
+  }
+
+  // Create default shipment item structure when no database entries exist
+  Future<void> _createDefaultShipmentItemStructure() async {
+    try {
+      // For new shipments, we need to create a default structure based on the shipment metadata
+      
+      // First, try using itemName from the shipment (most common for single-item shipments)
+      if (_currentShipment.itemName != null && _currentShipment.itemName!.isNotEmpty) {
+        // Get inventory item by name to determine tracking type
+        final inventoryItems = await _inventoryService.getInventoryItemsByNames([_currentShipment.itemName!]);
+        
+        if (inventoryItems.isNotEmpty) {
+          final inventoryItem = inventoryItems.first;
+          setState(() {
+            _actualShipmentItems = [
+              {
+                'itemName': inventoryItem.itemName,
+                'quantity': _currentShipment.quantity,
+                'trackingType': inventoryItem.trackingType,
+                'processedQuantity': 0,
+              }
+            ];
+            
+            // Initialize processing progress for the item based on shipment status
+            if (_currentShipment.status == 'in_transit' || 
+                _currentShipment.status == 'delivered' || 
+                _currentShipment.status == 'complete') {
+              _processingProgress[inventoryItem.itemName] = {
+                'processedQuantity': _currentShipment.quantity,
+                'isComplete': true,
+              };
+            } else {
+              _processingProgress[inventoryItem.itemName] = {
+                'processedQuantity': 0,
+                'isComplete': false,
+              };
+            }
+            
+            _isLoadingShipmentItems = false;
+          });
+          return;
+        }
+      }
+      
+      // Fallback: try using inventoryId if itemName isn't available
+      if (_currentShipment.inventoryId != null) {
+        // Single item shipment - create one item based on the shipment's inventory ID
+        final inventoryItem = await _inventoryService.getInventoryItemById(_currentShipment.inventoryId!);
+        
+        if (inventoryItem != null) {
+          setState(() {
+            _actualShipmentItems = [
+              {
+                'itemName': inventoryItem.itemName,
+                'quantity': _currentShipment.quantity,
+                'trackingType': inventoryItem.trackingType,
+                'processedQuantity': 0,
+              }
+            ];
+            
+            // Initialize processing progress for the item based on shipment status
+            if (_currentShipment.status == 'in_transit' || 
+                _currentShipment.status == 'delivered' || 
+                _currentShipment.status == 'complete') {
+              _processingProgress[inventoryItem.itemName] = {
+                'processedQuantity': _currentShipment.quantity,
+                'isComplete': true,
+              };
+            } else {
+              _processingProgress[inventoryItem.itemName] = {
+                'processedQuantity': 0,
+                'isComplete': false,
+              };
+            }
+            
+            _isLoadingShipmentItems = false;
+          });
+          return;
+        }
+      }
+      
+      // If we can't create a default structure, show empty state
+      setState(() {
+        _actualShipmentItems = [];
+        _isLoadingShipmentItems = false;
+      });
+    } catch (e) {
+      debugPrint('Error creating default shipment item structure: $e');
+      setState(() {
+        _actualShipmentItems = [];
+        _isLoadingShipmentItems = false;
       });
     }
   }
@@ -438,14 +626,12 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
     }
   }
 
-  // ================== OUTGOING SHIPMENT METHODS ==================
-
-  Future<void> _completeDelivery() async {
+  Future<void> _markAsDelivered() async {
     // Show confirmation dialog
     final confirmed = await _showConfirmationDialog(
-      'Complete Delivery',
-      'Are you sure you want to mark this delivery as complete?',
-      'Complete Delivery',
+      'Mark as Delivered',
+      'Are you sure you want to mark this outgoing shipment as delivered?',
+      'Mark Delivered',
     );
 
     if (!confirmed) return;
@@ -455,7 +641,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
     });
 
     try {
-      // Update the shipment status to 'delivered' for outgoing shipments
+      // Update the shipment status to 'delivered' (final status for outgoing shipments)
       await _shipmentService.updateShipmentStatus(_currentShipment.id, 'delivered');
       
       setState(() {
@@ -466,25 +652,18 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
       // Call the callback to refresh the parent page
       widget.onShipmentUpdated?.call();
 
-      // Show success message and go back
+      // Show success message
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Delivery completed successfully',
+              'Outgoing shipment marked as delivered - shipment complete!',
               style: GoogleFonts.roboto(color: Colors.white),
             ),
             backgroundColor: const Color(0xFF4DB6AC),
-            duration: const Duration(seconds: 2),
+            duration: const Duration(seconds: 3),
           ),
         );
-        
-        // Go back to the previous page after a short delay
-        Future.delayed(const Duration(seconds: 1), () {
-          if (mounted) {
-            Navigator.of(context).pop();
-          }
-        });
       }
     } catch (e) {
       setState(() {
@@ -495,10 +674,10 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Failed to complete delivery: $e',
+              'Failed to mark as delivered: $e',
               style: GoogleFonts.roboto(color: Colors.white),
             ),
-            backgroundColor: Color(0xFFFFA726),
+            backgroundColor: const Color(0xFFFFA726),
             duration: const Duration(seconds: 3),
           ),
         );
@@ -572,10 +751,10 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
       );
 
       // Import the individual items page in selection mode
-      final result = await Navigator.push(
+      final result = await Navigator.push<String>(
         context,
         MaterialPageRoute(
-          builder: (context) => IndividualItemsPage(
+          builder: (context) => individual_pages.IndividualItemsPage(
             inventoryItem: inventoryItem,
             isSelectionMode: true,
             alreadySelectedItems: _shipmentItems.map((item) => item.inventoryItemId).where((id) => id != null).cast<String>().toList(),
@@ -583,7 +762,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
         ),
       );
 
-      if (result != null && result is String) {
+      if (result != null) {
         // Add the selected item to the shipment
         await _addItemToShipment(result);
       }
@@ -835,9 +1014,12 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
 
   // Add scanned item with new system-generated QR code
   void _addScannedItemWithNewCode(String originalCode) async {
-    // Generate new system QR code and item ID
-    final itemId = '${DateTime.now().millisecondsSinceEpoch}-${1000 + DateTime.now().microsecond}';
-    final newQrCode = '${_currentShipment.inventoryId}:$itemId';
+    // Generate completely unique QR code with varied prefix
+    final timestamp = DateTime.now().millisecondsSinceEpoch;
+    final randomComponent = DateTime.now().microsecondsSinceEpoch % 1000000; // Use full microseconds
+    final itemCount = _shipmentItems.length;
+    final shipmentPrefix = _currentShipment.id.substring(0, 8); // Use part of shipment ID for variation
+    final newQrCode = '$shipmentPrefix-$timestamp-$randomComponent-$itemCount';
     
     // Track the original scanned code to prevent duplicates
     _processedOriginalCodes.add(originalCode);
@@ -845,7 +1027,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
     final shipmentItem = ShipmentItem(
       id: DateTime.now().millisecondsSinceEpoch.toString(),
       shipmentId: _currentShipment.id,
-      inventoryItemId: itemId,
+      inventoryItemId: '$timestamp-$randomComponent', // Use timestamp-random as inventory item ID
       qrCode: newQrCode,
       barcode: null,
       serialNumber: null, // Let database auto-generate serial number - don't store original code here
@@ -951,14 +1133,17 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
 
   // Perform the actual manual item addition
   void _performManualItemAdd() async {
-    // Generate item ID and simple QR code format
-    final itemId = '${DateTime.now().millisecondsSinceEpoch}-${1000 + DateTime.now().microsecond}';
-    final qrCode = '${_currentShipment.inventoryId}:$itemId'; // Simple format: inventory_id:item_id
+    // Generate completely unique QR code with varied prefix
+    final timestamp = DateTime.now().millisecondsSinceEpoch;
+    final randomComponent = DateTime.now().microsecondsSinceEpoch % 1000000; // Use full microseconds
+    final itemCount = _shipmentItems.length;
+    final shipmentPrefix = _currentShipment.id.substring(0, 8); // Use part of shipment ID for variation
+    final qrCode = '$shipmentPrefix-$timestamp-$randomComponent-$itemCount';
     
     final shipmentItem = ShipmentItem(
       id: DateTime.now().millisecondsSinceEpoch.toString(),
       shipmentId: _currentShipment.id,
-      inventoryItemId: itemId, // Use the generated item ID
+      inventoryItemId: '$timestamp-$randomComponent', // Use timestamp-random as inventory item ID
       qrCode: qrCode,
       barcode: null, // Remove barcode since it's not in the new schema
       serialNumber: null, // Let database auto-generate if needed
@@ -1481,20 +1666,26 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
     if (confirmed == true) {
       setState(() {
         _shipmentItems.remove(item);
+        
+        // Update progress tracking for individual items
+        // Since we don't have itemName in ShipmentItem, we'll update all individual item progress
+        for (final itemData in _actualShipmentItems) {
+          final itemName = itemData['itemName'] as String;
+          final trackingType = itemData['trackingType'] as String;
+          
+          if (trackingType == 'per_item') {
+            final totalQuantity = itemData['quantity'] as int;
+            final newProcessedQuantity = _shipmentItems.where((shipmentItem) => 
+              shipmentItem.qrCode != null || shipmentItem.serialNumber != null
+            ).length;
+            
+            _processingProgress[itemName] = {
+              'processedQuantity': newProcessedQuantity.clamp(0, totalQuantity),
+              'isComplete': newProcessedQuantity >= totalQuantity,
+            };
+          }
+        }
       });
-      
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Item removed from shipment',
-              style: GoogleFonts.roboto(color: Colors.white),
-            ),
-            backgroundColor: const Color(0xFF4DB6AC),
-            duration: const Duration(seconds: 2),
-          ),
-        );
-      }
     }
   }
 
@@ -1702,66 +1893,40 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
     });
 
     try {
-      // Handle different tracking types
+      // Process items by their tracking type
+      await _processShipmentCompletion();
+      
+      // Update shipment status to complete
+      await _shipmentService.updateShipmentStatusWithSync(_currentShipment.id, 'complete');
+      
+      // Calculate total processed items
+      int totalProcessedItems = 0;
       if (_inventoryTrackingType == 'location') {
-        // For location-based tracking, update the inventory quantity directly
-        if (_bulkProcessedQuantity > 0 && _currentShipment.inventoryId != null) {
-          await _inventoryService.updateInventoryStock(
-            inventoryId: _currentShipment.inventoryId!,
-            quantityChange: _bulkProcessedQuantity,
-            operation: 'add',
-          );
-        }
-        
-        // Update shipment status to complete with auto-sync
-        await _shipmentService.updateShipmentStatusWithSync(_currentShipment.id, 'complete');
-        
-        setState(() {
-          _currentShipment = _currentShipment.copyWith(
-            status: 'complete',
-            processedQuantity: _bulkProcessedQuantity,
-          );
-          _isUpdating = false;
-        });
-
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                'Shipment completed and $_bulkProcessedQuantity items added to inventory',
-                style: GoogleFonts.roboto(color: Colors.white),
-              ),
-              backgroundColor: const Color(0xFF4DB6AC),
-              duration: const Duration(seconds: 3),
-            ),
-          );
-        }
+        totalProcessedItems = _bulkProcessedQuantity;
       } else {
-        // For per-item tracking, items are already added to inventory_items table
-        // Update shipment status to complete with auto-sync
-        await _shipmentService.updateShipmentStatusWithSync(_currentShipment.id, 'complete');
-        
-        setState(() {
-          _currentShipment = _currentShipment.copyWith(
-            status: 'complete',
-            items: _shipmentItems,
-            processedQuantity: _shipmentItems.length,
-          );
-          _isUpdating = false;
-        });
+        totalProcessedItems = _shipmentItems.length;
+      }
+      
+      setState(() {
+        _currentShipment = _currentShipment.copyWith(
+          status: 'complete',
+          items: _shipmentItems,
+          processedQuantity: totalProcessedItems,
+        );
+        _isUpdating = false;
+      });
 
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                'Shipment completed and ${_shipmentItems.length} items added to inventory',
-                style: GoogleFonts.roboto(color: Colors.white),
-              ),
-              backgroundColor: const Color(0xFF4DB6AC),
-              duration: const Duration(seconds: 3),
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Shipment completed successfully! $totalProcessedItems items processed and added to inventory.',
+              style: GoogleFonts.roboto(color: Colors.white),
             ),
-          );
-        }
+            backgroundColor: const Color(0xFF4DB6AC),
+            duration: const Duration(seconds: 3),
+          ),
+        );
       }
 
       widget.onShipmentUpdated?.call();
@@ -1785,72 +1950,172 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
     }
   }
 
+  // Process shipment completion - handle both bulk and individual items
+  Future<void> _processShipmentCompletion() async {
+    // Process each item type based on tracking method
+    for (final itemData in _actualShipmentItems) {
+      final itemName = itemData['itemName'] as String;
+      final trackingType = itemData['trackingType'] as String;
+      final totalQuantity = itemData['quantity'] as int;
+      
+      if (trackingType == 'location') {
+        // Handle bulk/location items
+        await _processBulkItemCompletion(itemName, totalQuantity);
+      } else {
+        // Handle individual items
+        await _processIndividualItemCompletion(itemName, totalQuantity);
+      }
+    }
+  }
+
+  // Process bulk item completion
+  Future<void> _processBulkItemCompletion(String itemName, int totalQuantity) async {
+    final progress = _processingProgress[itemName];
+    if (progress == null) return;
+    
+    final processedQuantity = progress['processedQuantity'] as int;
+    if (processedQuantity <= 0) return;
+
+    // Find the inventory item for this item name
+    final inventoryItems = await _inventoryService.getInventoryItems();
+    final inventoryItem = inventoryItems.firstWhere(
+      (item) => item.itemName == itemName,
+      orElse: () => throw Exception('Inventory item not found for $itemName'),
+    );
+
+    // Update the inventory stock for bulk items
+    await _inventoryService.updateInventoryStock(
+      inventoryId: inventoryItem.id,
+      quantityChange: processedQuantity,
+      operation: 'add',
+    );
+  }
+
+  // Process individual item completion
+  Future<void> _processIndividualItemCompletion(String itemName, int totalQuantity) async {
+    // Get all shipment items for this item name (locally stored items)
+    final itemsForThisType = _shipmentItems.where((item) => 
+      item.qrCode != null || item.serialNumber != null
+    ).toList();
+
+    if (itemsForThisType.isEmpty) return;
+
+    // Find the inventory item for this item name
+    final inventoryItems = await _inventoryService.getInventoryItems();
+    final inventoryItem = inventoryItems.firstWhere(
+      (item) => item.itemName == itemName,
+      orElse: () => throw Exception('Inventory item not found for $itemName'),
+    );
+
+    // Process each individual item - create database entries
+    for (final shipmentItem in itemsForThisType) {
+      await _createShipmentItemInDatabase(shipmentItem, inventoryItem, itemName);
+    }
+  }
+
+  // Create shipment item and corresponding inventory item in database
+  Future<void> _createShipmentItemInDatabase(ShipmentItem shipmentItem, InventoryItem inventoryItem, String itemName) async {
+    try {
+      // 1. First create the shipment_items entry
+      final shipmentItemData = {
+        'shipment_id': _currentShipment.id,
+        'quantity': 1,
+        'item_name': itemName,
+        'inventory_number': inventoryItem.inventoryNumber,
+        'serial_number': shipmentItem.serialNumber,
+        'qr_code': shipmentItem.qrCode,
+        'original_inventory_id': inventoryItem.id,
+        'created_at': DateTime.now().toIso8601String(),
+      };
+
+      final shipmentItemResponse = await SupabaseConfig.client
+          .from('shipment_items')
+          .insert(shipmentItemData)
+          .select()
+          .single();
+
+      // 2. Create corresponding inventory_items entry
+      final inventoryItemData = {
+        'inventory_id': inventoryItem.id,
+        'serial_number': shipmentItem.serialNumber,
+        'qr_code': shipmentItem.qrCode,
+        'status': 'in_stock',
+        'created_at': DateTime.now().toIso8601String(),
+      };
+
+      final inventoryItemResponse = await SupabaseConfig.client
+          .from('inventory_items')
+          .insert(inventoryItemData)
+          .select()
+          .single();
+
+      // 3. Update the local shipment item with the database ID
+      final index = _shipmentItems.indexOf(shipmentItem);
+      if (index != -1) {
+        _shipmentItems[index] = ShipmentItem(
+          id: shipmentItemResponse['id'] as String,
+          shipmentId: shipmentItem.shipmentId,
+          inventoryItemId: inventoryItemResponse['id'] as String,
+          qrCode: shipmentItem.qrCode,
+          serialNumber: shipmentItem.serialNumber,
+          status: 'processed',
+          scannedAt: shipmentItem.scannedAt,
+          manuallyAdded: shipmentItem.manuallyAdded,
+        );
+      }
+
+    } catch (e) {
+      throw Exception('Failed to create database entries for item ${shipmentItem.qrCode}: $e');
+    }
+  }
+
   Future<void> _completeOutgoingShipment() async {
     setState(() {
       _isUpdating = true;
     });
 
     try {
-      // Handle different tracking types for outgoing shipments
-      if (_inventoryTrackingType == 'location') {
-        // For location-based tracking, update the inventory quantity directly
-        if (_bulkProcessedQuantity > 0 && _currentShipment.inventoryId != null) {
-          await _inventoryService.updateInventoryStock(
-            inventoryId: _currentShipment.inventoryId!,
-            quantityChange: _bulkProcessedQuantity,
-            operation: 'subtract', // Remove items from inventory for outgoing shipment
-          );
+      // Process items by their tracking type (similar to incoming but for outgoing)
+      await _processOutgoingShipmentCompletion();
+      
+      // Update shipment status to in_transit (items are leaving)
+      await _shipmentService.updateShipmentStatusWithSync(_currentShipment.id, 'in_transit');
+      
+      // Calculate total processed items
+      int totalProcessedItems = 0;
+      for (final item in _actualShipmentItems) {
+        final itemName = item['itemName'] as String;
+        final trackingType = item['trackingType'] as String;
+        
+        if (trackingType == 'location') {
+          final progress = _processingProgress[itemName] ?? {'processedQuantity': 0};
+          totalProcessedItems += progress['processedQuantity'] as int;
+        } else {
+          // For individual items, count selected items
+          totalProcessedItems += _shipmentItems.length;
         }
-        
-        // Update shipment status to in_transit with auto-sync
-        await _shipmentService.updateShipmentStatusWithSync(_currentShipment.id, 'in_transit');
-        
-        setState(() {
-          _currentShipment = _currentShipment.copyWith(
-            status: 'in_transit',
-            processedQuantity: _bulkProcessedQuantity,
-          );
-          _isUpdating = false;
-        });
+      }
+      
+      setState(() {
+        _currentShipment = _currentShipment.copyWith(
+          status: 'in_transit',
+          items: _shipmentItems,
+          processedQuantity: totalProcessedItems,
+        );
+        _isUpdating = false;
+      });
 
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                'Shipment sent out and $_bulkProcessedQuantity items removed from inventory',
-                style: GoogleFonts.roboto(color: Colors.white),
-              ),
-              backgroundColor: const Color(0xFF4DB6AC),
-              duration: const Duration(seconds: 3),
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Outgoing shipment completed! $totalProcessedItems items removed from inventory and marked as shipped.',
+              style: GoogleFonts.roboto(color: Colors.white),
             ),
-          );
-        }
-      } else {
-        // For per-item tracking, items are already updated to 'shipped' status in _saveScannedItemsToDatabase()
-        // Auto-sync will handle quantity updates for per-item tracked inventories
-        await _shipmentService.updateShipmentStatusWithSync(_currentShipment.id, 'in_transit');
-        
-        setState(() {
-          _currentShipment = _currentShipment.copyWith(
-            status: 'in_transit',
-            items: _shipmentItems,
-            processedQuantity: _shipmentItems.length,
-          );
-          _isUpdating = false;
-        });
-
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                'Shipment sent out and ${_shipmentItems.length} items removed from inventory',
-                style: GoogleFonts.roboto(color: Colors.white),
-              ),
-              backgroundColor: const Color(0xFF4DB6AC),
-              duration: const Duration(seconds: 3),
-            ),
-          );
-        }
+            backgroundColor: const Color(0xFF4DB6AC),
+            duration: const Duration(seconds: 3),
+          ),
+        );
       }
 
       widget.onShipmentUpdated?.call();
@@ -1863,14 +2128,240 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Failed to send shipment: $e',
+              'Failed to complete outgoing shipment: $e',
               style: GoogleFonts.roboto(color: Colors.white),
             ),
-            backgroundColor: Colors.red,
+            backgroundColor: const Color(0xFFFFA726),
             duration: const Duration(seconds: 3),
           ),
         );
       }
+    }
+  }
+
+  // Process outgoing shipment completion - handle both bulk and individual items
+  Future<void> _processOutgoingShipmentCompletion() async {
+    // First, ensure all shipment items are saved to database with QR codes
+    await _saveShipmentItemsToDatabase();
+    
+    // Process each item type based on tracking method
+    for (final itemData in _actualShipmentItems) {
+      final itemName = itemData['itemName'] as String;
+      final trackingType = itemData['trackingType'] as String;
+      final totalQuantity = itemData['quantity'] as int;
+      
+      if (trackingType == 'location') {
+        // Handle bulk/location items
+        await _processOutgoingBulkItemCompletion(itemName, totalQuantity);
+      } else {
+        // Handle individual items - update individual inventory items
+        await _processOutgoingIndividualItemCompletion(itemName, totalQuantity);
+      }
+    }
+  }
+
+  // Save all shipment items to database before completing shipment
+  Future<void> _saveShipmentItemsToDatabase() async {
+    // Process each item type to ensure database entries exist
+    for (final itemData in _actualShipmentItems) {
+      final itemName = itemData['itemName'] as String;
+      final trackingType = itemData['trackingType'] as String;
+      final totalQuantity = itemData['quantity'] as int;
+      
+      if (trackingType == 'location') {
+        // Handle bulk items - save based on processed quantity
+        await _saveBulkItemsToDatabase(itemName, totalQuantity);
+      } else {
+        // Handle individual items - save selected items
+        await _saveIndividualItemsToDatabase(itemName);
+      }
+    }
+  }
+
+  // Save bulk items to shipment_items table
+  Future<void> _saveBulkItemsToDatabase(String itemName, int totalQuantity) async {
+    final progress = _processingProgress[itemName];
+    if (progress == null) return;
+    
+    final processedQuantity = progress['processedQuantity'] as int;
+    if (processedQuantity <= 0) return;
+
+    // Find the inventory item for this item name
+    final inventoryItems = await _inventoryService.getInventoryItems();
+    final inventoryItem = inventoryItems.firstWhere(
+      (item) => item.itemName == itemName,
+      orElse: () => throw Exception('Inventory item not found for $itemName'),
+    );
+
+    // Create shipment_items entry for bulk quantity
+    final shipmentItemData = {
+      'shipment_id': _currentShipment.id,
+      'quantity': processedQuantity,
+      'item_name': itemName,
+      'inventory_number': inventoryItem.inventoryNumber,
+      'original_inventory_id': inventoryItem.id,
+      'created_at': DateTime.now().toIso8601String(),
+    };
+
+    await SupabaseConfig.client
+        .from('shipment_items')
+        .insert(shipmentItemData);
+  }
+
+  // Save individual items to shipment_items table with QR codes
+  Future<void> _saveIndividualItemsToDatabase(String itemName) async {
+    // Get all selected shipment items for this item type
+    final itemsForThisType = _shipmentItems.where((item) => 
+      (item.qrCode != null || item.serialNumber != null) && 
+      (item.status == 'selected')
+    ).toList();
+
+    if (itemsForThisType.isEmpty) return;
+
+    // Find the inventory item for this item name
+    final inventoryItems = await _inventoryService.getInventoryItems();
+    final inventoryItem = inventoryItems.firstWhere(
+      (item) => item.itemName == itemName,
+      orElse: () => throw Exception('Inventory item not found for $itemName'),
+    );
+
+    // Save each individual item to database
+    for (final shipmentItem in itemsForThisType) {
+      // Create shipment_items entry with QR code
+      final shipmentItemData = {
+        'shipment_id': _currentShipment.id,
+        'quantity': 1,
+        'item_name': itemName,
+        'inventory_number': inventoryItem.inventoryNumber,
+        'serial_number': shipmentItem.serialNumber,
+        'qr_code': shipmentItem.qrCode,
+        'original_inventory_id': inventoryItem.id,
+        'created_at': DateTime.now().toIso8601String(),
+      };
+
+      final shipmentItemResponse = await SupabaseConfig.client
+          .from('shipment_items')
+          .insert(shipmentItemData)
+          .select()
+          .single();
+
+      // Update the local shipment item with the database ID
+      final index = _shipmentItems.indexOf(shipmentItem);
+      if (index != -1) {
+        _shipmentItems[index] = ShipmentItem(
+          id: shipmentItemResponse['id'] as String,
+          shipmentId: shipmentItem.shipmentId,
+          qrCode: shipmentItem.qrCode,
+          serialNumber: shipmentItem.serialNumber,
+          status: 'selected',
+          manuallyAdded: shipmentItem.manuallyAdded,
+        );
+      }
+    }
+  }
+
+  // Process bulk item completion for outgoing shipments
+  Future<void> _processOutgoingBulkItemCompletion(String itemName, int totalQuantity) async {
+    final progress = _processingProgress[itemName];
+    if (progress == null) return;
+    
+    final processedQuantity = progress['processedQuantity'] as int;
+    if (processedQuantity <= 0) return;
+
+    // Find the inventory item for this item name
+    final inventoryItems = await _inventoryService.getInventoryItems();
+    final inventoryItem = inventoryItems.firstWhere(
+      (item) => item.itemName == itemName,
+      orElse: () => throw Exception('Inventory item not found for $itemName'),
+    );
+
+    // Subtract the inventory stock for outgoing bulk items
+    await _inventoryService.updateInventoryStock(
+      inventoryId: inventoryItem.id,
+      quantityChange: processedQuantity,
+      operation: 'subtract', // Remove items from inventory for outgoing shipment
+    );
+  }
+
+  // Process individual item completion for outgoing shipments - only remove from inventory
+  Future<void> _processOutgoingIndividualItemCompletion(String itemName, int totalQuantity) async {
+    // Get all selected shipment items for this item type
+    final itemsForThisType = _shipmentItems.where((item) => 
+      (item.qrCode != null || item.serialNumber != null) && 
+      (item.status == 'selected')
+    ).toList();
+
+    if (itemsForThisType.isEmpty) return;
+
+    // Update inventory items status to 'shipped' and remove from inventory
+    for (final shipmentItem in itemsForThisType) {
+      if (shipmentItem.qrCode != null) {
+        // Update inventory_items status to 'shipped' (removes from available inventory)
+        await SupabaseConfig.client
+            .from('inventory_items')
+            .update({'status': 'shipped'})
+            .eq('qr_code', shipmentItem.qrCode!);
+      }
+      
+      // Update local shipment item status
+      final index = _shipmentItems.indexOf(shipmentItem);
+      if (index != -1) {
+        _shipmentItems[index] = ShipmentItem(
+          id: shipmentItem.id,
+          shipmentId: shipmentItem.shipmentId,
+          qrCode: shipmentItem.qrCode,
+          serialNumber: shipmentItem.serialNumber,
+          status: 'shipped',
+          manuallyAdded: shipmentItem.manuallyAdded,
+        );
+      }
+    }
+  }
+
+  // Create outgoing shipment item and update inventory item status to shipped
+  Future<void> _createOutgoingShipmentItemInDatabase(ShipmentItem shipmentItem, InventoryItem inventoryItem, String itemName) async {
+    try {
+      // 1. First create the shipment_items entry
+      final shipmentItemData = {
+        'shipment_id': _currentShipment.id,
+        'quantity': 1,
+        'item_name': itemName,
+        'inventory_number': inventoryItem.inventoryNumber,
+        'serial_number': shipmentItem.serialNumber,
+        'qr_code': shipmentItem.qrCode,
+        'original_inventory_id': inventoryItem.id,
+        'created_at': DateTime.now().toIso8601String(),
+      };
+
+      final shipmentItemResponse = await SupabaseConfig.client
+          .from('shipment_items')
+          .insert(shipmentItemData)
+          .select()
+          .single();
+
+      // 2. Update corresponding inventory_items status to 'shipped'
+      if (shipmentItem.qrCode != null) {
+        await SupabaseConfig.client
+            .from('inventory_items')
+            .update({'status': 'shipped'})
+            .eq('qr_code', shipmentItem.qrCode!);
+      }
+
+      // 3. Update the local shipment item with the database ID
+      final index = _shipmentItems.indexOf(shipmentItem);
+      if (index != -1) {
+        _shipmentItems[index] = ShipmentItem(
+          id: shipmentItemResponse['id'] as String,
+          shipmentId: shipmentItem.shipmentId,
+          qrCode: shipmentItem.qrCode,
+          serialNumber: shipmentItem.serialNumber,
+          status: 'shipped',
+          manuallyAdded: shipmentItem.manuallyAdded,
+        );
+      }
+
+    } catch (e) {
+      throw Exception('Failed to create outgoing database entries for item ${shipmentItem.qrCode}: $e');
     }
   }
 
@@ -2366,19 +2857,1985 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
           ),
         );
       } catch (e) {
-        print('Error removing bulk items: $e');
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Failed to remove items. Please try again.'),
-            backgroundColor: Color(0xFFFFA726),
-          ),
-        );
+        debugPrint('Error removing bulk items: $e');
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Failed to remove items. Please try again.'),
+              backgroundColor: Color(0xFFFFA726),
+            ),
+          );
+        }
       } finally {
         setState(() {
           _isUpdating = false;
         });
       }
     }
+  }
+
+  // ================== ITEM-SPECIFIC PROCESSING METHODS ==================
+  
+  // Add bulk item for a specific item (tracks progress per item)
+  void _addBulkItemForSpecificItem(String itemName) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: Text(
+            'Add $itemName',
+            style: GoogleFonts.roboto(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          content: Text(
+            'Add one $itemName to the shipment?',
+            style: GoogleFonts.roboto(fontSize: 14),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: Text('Cancel', style: GoogleFonts.roboto(color: Colors.grey[600])),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF4DB6AC),
+                foregroundColor: Colors.white,
+              ),
+              child: Text('Add', style: GoogleFonts.roboto()),
+            ),
+          ],
+        );
+      },
+    );
+    
+    if (confirmed == true) {
+      setState(() {
+        _isUpdating = true;
+        // Update progress for this specific item
+        final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+        final newProcessedQuantity = (currentProgress['processedQuantity'] as int) + 1;
+        
+        // Find total quantity for this item
+        final itemData = _actualShipmentItems.firstWhere(
+          (item) => item['itemName'] == itemName,
+          orElse: () => {'quantity': 1},
+        );
+        final totalQuantity = itemData['quantity'] as int;
+        
+        _processingProgress[itemName] = {
+          'processedQuantity': newProcessedQuantity,
+          'isComplete': newProcessedQuantity >= totalQuantity,
+        };
+        
+        // Also update the global bulk counter for compatibility
+        _bulkProcessedQuantity = _processingProgress.values
+            .fold(0, (sum, progress) => sum + (progress['processedQuantity'] as int));
+        
+        _isUpdating = false;
+      });
+    }
+  }
+
+  // Show bulk add dialog for a specific item
+  void _showBulkAddDialogForSpecificItem(String itemName) async {
+    final TextEditingController quantityController = TextEditingController();
+    
+    // Find total quantity and current progress for this item
+    final itemData = _actualShipmentItems.firstWhere(
+      (item) => item['itemName'] == itemName,
+      orElse: () => {'quantity': 1},
+    );
+    final totalQuantity = itemData['quantity'] as int;
+    final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+    final processedQuantity = currentProgress['processedQuantity'] as int;
+    final remainingItems = totalQuantity - processedQuantity;
+    
+    if (remainingItems <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('$itemName is already complete!'),
+          backgroundColor: const Color(0xFFFFA726),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+    
+    final result = await showDialog<int>(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: Text(
+            'Bulk Add $itemName',
+            style: GoogleFonts.roboto(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'How many $itemName items would you like to add?',
+                style: GoogleFonts.roboto(fontSize: 14),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Remaining: $remainingItems items',
+                style: GoogleFonts.roboto(
+                  fontSize: 12,
+                  color: Colors.grey[600],
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: quantityController,
+                keyboardType: TextInputType.number,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: 'Quantity',
+                  hintText: 'Enter quantity (1-$remainingItems)',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: const BorderSide(
+                      color: Color(0xFF4DB6AC),
+                      width: 2,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(null),
+              child: Text('Cancel', style: GoogleFonts.roboto(color: Colors.grey[600])),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                final quantityText = quantityController.text.trim();
+                if (quantityText.isEmpty) {
+                  Navigator.of(context).pop(1); // Default to 1
+                  return;
+                }
+                
+                final quantity = int.tryParse(quantityText);
+                if (quantity == null || quantity <= 0) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Please enter a valid quantity'),
+                      backgroundColor: Color(0xFFFFA726),
+                    ),
+                  );
+                  return;
+                }
+                
+                if (quantity > remainingItems) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Cannot add more than $remainingItems items'),
+                      backgroundColor: const Color(0xFFFFA726),
+                    ),
+                  );
+                  return;
+                }
+                
+                Navigator.of(context).pop(quantity);
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF4DB6AC),
+                foregroundColor: Colors.white,
+              ),
+              child: Text('Add Items', style: GoogleFonts.roboto()),
+            ),
+          ],
+        );
+      },
+    );
+    
+    if (result != null && result > 0) {
+      setState(() {
+        _isUpdating = true;
+        // Update progress for this specific item
+        final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+        final newProcessedQuantity = (currentProgress['processedQuantity'] as int) + result;
+        
+        // Find total quantity for this item
+        final itemData = _actualShipmentItems.firstWhere(
+          (item) => item['itemName'] == itemName,
+          orElse: () => {'quantity': 1},
+        );
+        final totalQuantity = itemData['quantity'] as int;
+        
+        _processingProgress[itemName] = {
+          'processedQuantity': newProcessedQuantity.clamp(0, totalQuantity),
+          'isComplete': newProcessedQuantity >= totalQuantity,
+        };
+        
+        // Also update the global bulk counter for compatibility
+        _bulkProcessedQuantity = _processingProgress.values
+            .fold(0, (sum, progress) => sum + (progress['processedQuantity'] as int));
+        
+        _isUpdating = false;
+      });
+    }
+  }
+
+  // Remove single bulk item for a specific item
+  void _removeBulkItemForSpecificItem(String itemName) async {
+    final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+    final processedQuantity = currentProgress['processedQuantity'] as int;
+    
+    if (processedQuantity <= 0) return;
+    
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: Text(
+            'Remove Item',
+            style: GoogleFonts.roboto(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          content: Text(
+            'Remove one item from $itemName?',
+            style: GoogleFonts.roboto(
+              fontSize: 14,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: Text(
+                'Cancel',
+                style: GoogleFonts.roboto(
+                  color: Colors.grey[600],
+                ),
+              ),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFFFA726),
+                foregroundColor: Colors.white,
+              ),
+              child: Text(
+                'Remove',
+                style: GoogleFonts.roboto(),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+    
+    if (confirmed == true) {
+      setState(() {
+        // Find total quantity for this item
+        final itemData = _actualShipmentItems.firstWhere(
+          (item) => item['itemName'] == itemName,
+          orElse: () => {'quantity': 1},
+        );
+        final totalQuantity = itemData['quantity'] as int;
+        
+        final newProcessedQuantity = (processedQuantity - 1).clamp(0, totalQuantity);
+        
+        _processingProgress[itemName] = {
+          'processedQuantity': newProcessedQuantity,
+          'isComplete': newProcessedQuantity >= totalQuantity,
+        };
+        
+        // Also update the global bulk counter for compatibility
+        _bulkProcessedQuantity = _processingProgress.values
+            .fold(0, (sum, progress) => sum + (progress['processedQuantity'] as int));
+      });
+    }
+  }
+
+  // Show bulk remove dialog for a specific item
+  void _showBulkRemoveDialogForSpecificItem(String itemName) async {
+    final TextEditingController quantityController = TextEditingController();
+    final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+    final currentItems = currentProgress['processedQuantity'] as int;
+    
+    if (currentItems <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('No items to remove from $itemName!'),
+          backgroundColor: const Color(0xFFFFA726),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+
+    final result = await showDialog<int>(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: Text(
+            'Bulk Remove Items',
+            style: GoogleFonts.roboto(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'How many items would you like to remove from $itemName?',
+                style: GoogleFonts.roboto(fontSize: 14),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Current: $currentItems items',
+                style: GoogleFonts.roboto(
+                  fontSize: 12,
+                  color: Colors.grey[600],
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: quantityController,
+                keyboardType: TextInputType.number,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: 'Quantity',
+                  hintText: 'Enter quantity (1-$currentItems)',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: const BorderSide(color: Color(0xFFFFA726)),
+                  ),
+                ),
+                onSubmitted: (value) {
+                  final quantity = int.tryParse(value);
+                  if (quantity != null && quantity > 0 && quantity <= currentItems) {
+                    Navigator.of(context).pop(quantity);
+                  }
+                },
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(null),
+              child: Text(
+                'Cancel',
+                style: GoogleFonts.roboto(
+                  color: Colors.grey[600],
+                ),
+              ),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                final quantity = int.tryParse(quantityController.text);
+                if (quantity == null || quantity <= 0) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Please enter a valid quantity'),
+                      backgroundColor: Color(0xFFFFA726),
+                    ),
+                  );
+                  return;
+                }
+                if (quantity > currentItems) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Cannot remove more than $currentItems items'),
+                      backgroundColor: const Color(0xFFFFA726),
+                    ),
+                  );
+                  return;
+                }
+                Navigator.of(context).pop(quantity);
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFFFA726),
+                foregroundColor: Colors.white,
+              ),
+              child: Text(
+                'Remove',
+                style: GoogleFonts.roboto(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (result != null && result > 0) {
+      setState(() {
+        _isUpdating = true;
+      });
+
+      try {
+        setState(() {
+          // Find total quantity for this item
+          final itemData = _actualShipmentItems.firstWhere(
+            (item) => item['itemName'] == itemName,
+            orElse: () => {'quantity': 1},
+          );
+          final totalQuantity = itemData['quantity'] as int;
+          
+          final newProcessedQuantity = (currentItems - result).clamp(0, totalQuantity);
+          
+          _processingProgress[itemName] = {
+            'processedQuantity': newProcessedQuantity,
+            'isComplete': newProcessedQuantity >= totalQuantity,
+          };
+          
+          // Also update the global bulk counter for compatibility
+          _bulkProcessedQuantity = _processingProgress.values
+              .fold(0, (sum, progress) => sum + (progress['processedQuantity'] as int));
+          
+          _isUpdating = false;
+        });
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Removed $result item${result > 1 ? 's' : ''} from $itemName'),
+            backgroundColor: const Color(0xFF4DB6AC),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      } catch (e) {
+        setState(() {
+          _isUpdating = false;
+        });
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Error removing items: $e'),
+              backgroundColor: const Color(0xFFFFA726),
+            ),
+          );
+        }
+      }
+    }
+  }
+
+  // Start item scanning for a specific item
+  Future<void> _startItemScanning(String itemName) async {
+    try {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => QRScannerScreen(
+            isShipmentMode: true,
+            isIncomingShipment: true,
+            onItemScanned: (scannedCode) async {
+              Navigator.of(context).pop();
+              _showScannedCodeDialogForItem(scannedCode, itemName);
+            },
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error starting scanner: $e'),
+            backgroundColor: const Color(0xFFFFA726),
+          ),
+        );
+      }
+    }
+  }
+
+  // Start item scanning for outgoing shipments (specific item)
+  Future<void> _startOutgoingItemScanning(String itemName) async {
+    try {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => QRScannerScreen(
+            isShipmentMode: true,
+            isIncomingShipment: false, // This is for outgoing shipments
+            onItemScanned: (scannedCode) async {
+              Navigator.of(context).pop();
+              _processOutgoingScannedItem(scannedCode, itemName);
+            },
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error starting scanner: $e'),
+            backgroundColor: const Color(0xFFFFA726),
+          ),
+        );
+      }
+    }
+  }
+
+  // Process scanned QR item for outgoing shipments
+  void _processOutgoingScannedItem(String scannedCode, String itemName) async {
+    // Check if this specific item is already complete
+    final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+    final itemData = _actualShipmentItems.firstWhere(
+      (item) => item['itemName'] == itemName,
+      orElse: () => {'quantity': 1},
+    );
+    final totalQuantity = itemData['quantity'] as int;
+    final processedQuantity = currentProgress['processedQuantity'] as int;
+    
+    if (processedQuantity >= totalQuantity) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('$itemName is already complete'),
+          backgroundColor: const Color(0xFFFFA726),
+        ),
+      );
+      return;
+    }
+
+    try {
+      // For outgoing shipments, we're selecting an existing item by QR code
+      // First, find which inventory item this QR code belongs to
+      final qrCodeResponse = await SupabaseConfig.client
+          .from('inventory_items')
+          .select('*, inventory:inventory_id(*)')
+          .eq('qr_code', scannedCode)
+          .eq('status', 'in_stock') // Only available items
+          .maybeSingle();
+
+      if (qrCodeResponse == null) {
+        // More detailed error checking
+        final anyQrMatch = await SupabaseConfig.client
+            .from('inventory_items')
+            .select('qr_code, inventory_id, status')
+            .eq('qr_code', scannedCode)
+            .maybeSingle();
+            
+        if (anyQrMatch == null) {
+          // Debug: Let's see what QR codes actually exist in the database
+          final allQrCodes = await SupabaseConfig.client
+              .from('inventory_items')
+              .select('qr_code, status, inventory_id')
+              .limit(10);
+              
+          debugPrint('Available QR codes in database:');
+          for (final item in allQrCodes) {
+            debugPrint('  QR: ${item['qr_code']}, Status: ${item['status']}, InventoryID: ${item['inventory_id']}');
+          }
+          
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('QR code "$scannedCode" not found in any inventory items. Check debug console for available QR codes.'),
+              backgroundColor: const Color(0xFFFFA726),
+            ),
+          );
+        } else {
+          final status = anyQrMatch['status'] ?? 'unknown';
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('QR code found but status is "$status" (need "in_stock")'),
+              backgroundColor: const Color(0xFFFFA726),
+            ),
+          );
+        }
+        return;
+      }
+
+      // Get the inventory item this QR code belongs to
+      final inventoryData = qrCodeResponse['inventory'];
+      if (inventoryData == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('QR code found but no inventory item associated'),
+            backgroundColor: const Color(0xFFFFA726),
+          ),
+        );
+        return;
+      }
+
+      final scannedItemName = inventoryData['item_name'] as String;
+      
+      // Check if this item name matches what the shipment expects
+      if (scannedItemName != itemName) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Scanned item "$scannedItemName" does not match expected item "$itemName"'),
+            backgroundColor: const Color(0xFFFFA726),
+          ),
+        );
+        return;
+      }
+
+      // Create local ShipmentItem for the selected inventory item
+      final newShipmentItem = ShipmentItem(
+        id: 'temp-${DateTime.now().millisecondsSinceEpoch}',
+        shipmentId: _currentShipment.id,
+        qrCode: scannedCode,
+        status: 'selected',
+        manuallyAdded: false,
+      );
+      
+      setState(() {
+        _shipmentItems.add(newShipmentItem);
+        
+        // Update progress tracking for this item
+        final newProcessedQuantity = processedQuantity + 1;
+        
+        _processingProgress[itemName] = {
+          'processedQuantity': newProcessedQuantity.clamp(0, totalQuantity),
+          'isComplete': newProcessedQuantity >= totalQuantity,
+        };
+      });
+      
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error processing scanned item: $e'),
+            backgroundColor: const Color(0xFFFFA726),
+          ),
+        );
+      }
+    }
+  }
+
+  // Add manual item for a specific item
+  void _addManualItemForSpecificItem(String itemName) async {
+    // Check if this specific item is already complete
+    final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+    final itemData = _actualShipmentItems.firstWhere(
+      (item) => item['itemName'] == itemName,
+      orElse: () => {'quantity': 1},
+    );
+    final totalQuantity = itemData['quantity'] as int;
+    final processedQuantity = currentProgress['processedQuantity'] as int;
+    
+    if (processedQuantity >= totalQuantity) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('$itemName is already complete'),
+          backgroundColor: const Color(0xFFFFA726),
+        ),
+      );
+      return;
+    }
+    
+    // For incoming shipments, create new items rather than selecting existing ones
+    if (_currentShipment.type == 'incoming') {
+      _addIncomingManualItemForSpecificItem(itemName);
+    } else {
+      // For outgoing shipments, select from existing inventory
+      _addOutgoingManualItemForSpecificItem(itemName);
+    }
+  }
+
+  // Add manual item for incoming shipment - creates new item
+  void _addIncomingManualItemForSpecificItem(String itemName) async {
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              Icon(
+                Icons.add_circle_outline,
+                color: const Color(0xFF4DB6AC),
+                size: 24,
+              ),
+              const SizedBox(width: 12),
+              Text(
+                'Add $itemName Manually',
+                style: GoogleFonts.roboto(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                  color: const Color(0xFF0D47A1),
+                ),
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Add a new $itemName to this incoming shipment? A unique QR code will be generated automatically.',
+                style: GoogleFonts.roboto(
+                  fontSize: 14,
+                  color: Colors.grey[600],
+                ),
+              ),
+              const SizedBox(height: 16),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF4DB6AC).withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.info_outline,
+                      size: 16,
+                      color: const Color(0xFF4DB6AC),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'This will create a new $itemName with a system-generated QR code',
+                        style: GoogleFonts.roboto(
+                          fontSize: 12,
+                          color: const Color(0xFF0D47A1),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(
+                'Cancel',
+                style: GoogleFonts.roboto(
+                  color: Colors.grey[600],
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+                _performManualItemAddForSpecificItem(itemName);
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF4DB6AC),
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+              ),
+              child: Text(
+                'Create Item',
+                style: GoogleFonts.roboto(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  // Add manual item for outgoing shipment - selects from existing inventory
+  void _addOutgoingManualItemForSpecificItem(String itemName) async {
+    try {
+      // Get the inventory item for this item name
+      final inventoryItems = await _inventoryService.getInventoryItems();
+      final inventoryItem = inventoryItems.firstWhere(
+        (item) => item.itemName == itemName,
+        orElse: () => throw Exception('Inventory item not found for $itemName'),
+      );
+      
+      // Navigate to individual items selection page
+      final selectedItemId = await Navigator.push<String>(
+        context,
+        MaterialPageRoute(
+          builder: (context) => individual_pages.IndividualItemsPage(
+            inventoryItem: inventoryItem,
+            isSelectionMode: true,
+            alreadySelectedItems: _shipmentItems
+                .where((item) => item.qrCode != null || item.serialNumber != null)
+                .map((item) => item.serialNumber ?? item.qrCode ?? '')
+                .where((code) => code.isNotEmpty)
+                .toList(),
+          ),
+        ),
+      );
+      
+      if (selectedItemId != null) {
+        _addSelectedIndividualItem(selectedItemId, itemName);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error opening item selection: $e'),
+            backgroundColor: const Color(0xFFFFA726),
+          ),
+        );
+      }
+    }
+  }
+
+  // Perform manual item creation for specific item (incoming shipments)
+  void _performManualItemAddForSpecificItem(String itemName) async {
+    setState(() {
+      _isUpdating = true;
+    });
+
+    try {
+      // Find the inventory item for this item name to get the inventory ID
+      final inventoryItems = await _inventoryService.getInventoryItems();
+      final inventoryItem = inventoryItems.firstWhere(
+        (item) => item.itemName == itemName,
+        orElse: () => throw Exception('Inventory item not found for $itemName'),
+      );
+
+      // Generate completely unique QR code with varied prefix  
+      final timestamp = DateTime.now().millisecondsSinceEpoch;
+      final randomComponent = DateTime.now().microsecondsSinceEpoch % 1000000;
+      final sequence = _shipmentItems.length + 1;
+      final shipmentPrefix = _currentShipment.id.substring(0, 8);
+      final newQRCode = '$shipmentPrefix-$timestamp-$randomComponent-$sequence';
+      
+      // Create local ShipmentItem (will be saved to database when shipment is completed)
+      final newShipmentItem = ShipmentItem(
+        id: 'temp-${DateTime.now().millisecondsSinceEpoch}', // Temporary ID for local state
+        shipmentId: _currentShipment.id,
+        qrCode: newQRCode,
+        status: 'manual',
+        manuallyAdded: true,
+      );
+      
+      setState(() {
+        _shipmentItems.add(newShipmentItem);
+        
+        // Update progress tracking for this item
+        final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+        final itemData = _actualShipmentItems.firstWhere(
+          (item) => item['itemName'] == itemName,
+          orElse: () => {'quantity': 1},
+        );
+        final totalQuantity = itemData['quantity'] as int;
+        final newProcessedQuantity = (currentProgress['processedQuantity'] as int) + 1;
+        
+        _processingProgress[itemName] = {
+          'processedQuantity': newProcessedQuantity.clamp(0, totalQuantity),
+          'isComplete': newProcessedQuantity >= totalQuantity,
+        };
+        
+        _isUpdating = false;
+      });
+      
+    } catch (e) {
+      setState(() {
+        _isUpdating = false;
+      });
+      
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Row(
+              children: [
+                const Icon(Icons.error_outline, color: Colors.white, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text('Error adding item: $e'),
+                ),
+              ],
+            ),
+            backgroundColor: const Color(0xFFA726),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+    }
+  }
+  
+  // Add selected individual item to shipment
+  void _addSelectedIndividualItem(String selectedItemId, String itemName) async {
+    setState(() {
+      _isUpdating = true;
+    });
+    
+    try {
+      // Get the selected individual item details
+      final detailService = InventoryItemDetailService();
+      final inventoryItems = await _inventoryService.getInventoryItems();
+      final inventoryItem = inventoryItems.firstWhere(
+        (item) => item.itemName == itemName,
+        orElse: () => throw Exception('Inventory item not found for $itemName'),
+      );
+      
+      final individualItems = await detailService.getItemsForInventory(inventoryItem.id);
+      final selectedItem = individualItems.firstWhere(
+        (item) => item.id == selectedItemId,
+        orElse: () => throw Exception('Selected item not found'),
+      );
+
+      // Create local ShipmentItem (will be saved to database when shipment is completed)
+      final newShipmentItem = ShipmentItem(
+        id: 'temp-${DateTime.now().millisecondsSinceEpoch}', // Temporary ID for local state
+        shipmentId: _currentShipment.id,
+        serialNumber: selectedItem.serialNumber,
+        qrCode: selectedItem.qrCode,
+        status: 'selected',
+        manuallyAdded: true,
+      );
+      
+      // Add to local list
+      _shipmentItems.add(newShipmentItem);
+      
+      // Update progress tracking for this item
+      final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+      final itemData = _actualShipmentItems.firstWhere(
+        (item) => item['itemName'] == itemName,
+        orElse: () => {'quantity': 1},
+      );
+      final totalQuantity = itemData['quantity'] as int;
+      final newProcessedQuantity = (currentProgress['processedQuantity'] as int) + 1;
+      
+      _processingProgress[itemName] = {
+        'processedQuantity': newProcessedQuantity.clamp(0, totalQuantity),
+        'isComplete': newProcessedQuantity >= totalQuantity,
+      };
+      
+      setState(() {
+        _isUpdating = false;
+      });
+      
+    } catch (e) {
+      setState(() {
+        _isUpdating = false;
+      });
+      
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error adding item: $e'),
+            backgroundColor: const Color(0xFFFFA726),
+          ),
+        );
+      }
+    }
+  }
+
+  // Helper method to handle scanned code for specific item
+  void _showScannedCodeDialogForItem(String scannedCode, String itemName) async {
+    // Check if this specific item is already complete
+    final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+    final itemData = _actualShipmentItems.firstWhere(
+      (item) => item['itemName'] == itemName,
+      orElse: () => {'quantity': 1},
+    );
+    final totalQuantity = itemData['quantity'] as int;
+    final processedQuantity = currentProgress['processedQuantity'] as int;
+    
+    if (processedQuantity >= totalQuantity) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('$itemName is already complete (${processedQuantity}/${totalQuantity})'),
+          backgroundColor: const Color(0xFFFFA726),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+      return;
+    }
+    
+    // Check for duplicates in already scanned codes (check original codes, not generated ones)
+    if (_processedOriginalCodes.contains(scannedCode)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              const Icon(Icons.warning, color: Colors.white, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text('This code has already been scanned for this shipment'),
+              ),
+            ],
+          ),
+          backgroundColor: const Color(0xFFFFA726),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+      return;
+    }
+    
+    if (!mounted) return;
+
+    // Show the scanned code dialog with confirmation
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              Icon(
+                Icons.qr_code_scanner,
+                color: const Color(0xFF4DB6AC),
+                size: 24,
+              ),
+              const SizedBox(width: 12),
+              Text(
+                'QR Code Scanned',
+                style: GoogleFonts.roboto(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                  color: const Color(0xFF0D47A1),
+                ),
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'External QR code detected for $itemName. Would you like to add this item to the shipment with a new system-generated QR code?',
+                style: GoogleFonts.roboto(
+                  fontSize: 14,
+                  color: Colors.grey[600],
+                ),
+              ),
+              const SizedBox(height: 16),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.grey[50],
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.grey[200]!),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Scanned Code:',
+                      style: GoogleFonts.roboto(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: Colors.grey[600],
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      scannedCode,
+                      style: GoogleFonts.robotoMono(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: const Color(0xFF0D47A1),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF4DB6AC).withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.info_outline,
+                            size: 16,
+                            color: const Color(0xFF4DB6AC),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'A new QR code will be generated to match your system format',
+                              style: GoogleFonts.roboto(
+                                fontSize: 11,
+                                color: const Color(0xFF0D47A1),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(
+                'Cancel',
+                style: GoogleFonts.roboto(
+                  color: Colors.grey[600],
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+                _addScannedItemWithNewCodeForSpecificItem(scannedCode, itemName);
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF4DB6AC),
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+              ),
+              child: Text(
+                'Add to Shipment',
+                style: GoogleFonts.roboto(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  // Add scanned item with new system-generated QR code for specific item
+  void _addScannedItemWithNewCodeForSpecificItem(String originalCode, String itemName) async {
+    setState(() {
+      _isUpdating = true;
+    });
+
+    try {
+      // Find the inventory item for this item name to get the inventory ID
+      final inventoryItems = await _inventoryService.getInventoryItems();
+      final inventoryItem = inventoryItems.firstWhere(
+        (item) => item.itemName == itemName,
+        orElse: () => throw Exception('Inventory item not found for $itemName'),
+      );
+
+      // Generate completely unique QR code with varied prefix
+      final timestamp = DateTime.now().millisecondsSinceEpoch;
+      final randomComponent = DateTime.now().microsecondsSinceEpoch % 1000000;
+      final sequence = _shipmentItems.length + 1;
+      final shipmentPrefix = _currentShipment.id.substring(0, 8);
+      final newQRCode = '$shipmentPrefix-$timestamp-$randomComponent-$sequence';
+      
+      // Create local ShipmentItem (will be saved to database when shipment is completed)
+      final newShipmentItem = ShipmentItem(
+        id: 'temp-${DateTime.now().millisecondsSinceEpoch}', // Temporary ID for local state
+        shipmentId: _currentShipment.id,
+        qrCode: newQRCode,
+        serialNumber: originalCode, // Store original code as serial number
+        status: 'scanned',
+        scannedAt: DateTime.now(),
+        manuallyAdded: false,
+      );
+      
+      setState(() {
+        _shipmentItems.add(newShipmentItem);
+        _processedOriginalCodes.add(originalCode); // Track original code to prevent duplicates
+        
+        // Update progress tracking for this item
+        final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+        final itemData = _actualShipmentItems.firstWhere(
+          (item) => item['itemName'] == itemName,
+          orElse: () => {'quantity': 1},
+        );
+        final totalQuantity = itemData['quantity'] as int;
+        final newProcessedQuantity = (currentProgress['processedQuantity'] as int) + 1;
+        
+        _processingProgress[itemName] = {
+          'processedQuantity': newProcessedQuantity.clamp(0, totalQuantity),
+          'isComplete': newProcessedQuantity >= totalQuantity,
+        };
+        
+        _isUpdating = false;
+      });
+      
+    } catch (e) {
+      setState(() {
+        _isUpdating = false;
+      });
+      
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Row(
+              children: [
+                const Icon(Icons.error_outline, color: Colors.white, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text('Error adding item: $e'),
+                ),
+              ],
+            ),
+            backgroundColor: const Color(0xFFFFA726),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+    }
+  }
+
+  // Helper method to check if all items are complete
+  bool _areAllItemsComplete() {
+    if (_actualShipmentItems.isEmpty) {
+      return false;
+    }
+    
+    // Check each item in the actual shipment items
+    for (final item in _actualShipmentItems) {
+      final itemName = item['itemName'] as String;
+      final totalQuantity = item['quantity'] as int;
+      final trackingType = item['trackingType'] as String;
+      
+      if (trackingType == 'location') {
+        // For bulk items, check the progress tracking
+        final progress = _processingProgress[itemName];
+        if (progress == null || !(progress['isComplete'] as bool)) {
+          return false;
+        }
+      } else {
+        // For individual items, count all processed items for this shipment
+        // (since ShipmentItem doesn't have itemName, we count all scanned items)
+        if (_shipmentItems.length < totalQuantity) {
+          return false;
+        }
+      }
+    }
+    
+    return true;
+  }
+
+  // Build dynamic action cards based on actual shipment items
+  List<Widget> _buildDynamicActionCards() {
+    if (_isLoadingShipmentItems) {
+      return [
+        Container(
+          width: double.infinity,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: const Color(0xFF4DB6AC).withValues(alpha: 0.3),
+              width: 1.5,
+            ),
+          ),
+          child: const Padding(
+            padding: EdgeInsets.all(20),
+            child: Center(
+              child: CircularProgressIndicator(
+                valueColor: AlwaysStoppedAnimation<Color>(Color(0xFF4DB6AC)),
+              ),
+            ),
+          ),
+        ),
+      ];
+    }
+
+    if (_actualShipmentItems.isEmpty) {
+      return [
+        Container(
+          width: double.infinity,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: const Color(0xFF4DB6AC).withValues(alpha: 0.3),
+              width: 1.5,
+            ),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Text(
+              'No items found for this shipment',
+              style: GoogleFonts.roboto(
+                fontSize: 16,
+                color: Colors.grey.shade600,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
+      ];
+    }
+
+    // Sort items: bulk items (location) first, then individual items (per_item)
+    final sortedItems = List<Map<String, dynamic>>.from(_actualShipmentItems);
+    sortedItems.sort((a, b) {
+      // Bulk items ('location') should come before individual items ('per_item')
+      if (a['trackingType'] == 'location' && b['trackingType'] == 'per_item') {
+        return -1;
+      } else if (a['trackingType'] == 'per_item' && b['trackingType'] == 'location') {
+        return 1;
+      }
+      // If same type, sort by name
+      return (a['itemName'] as String).compareTo(b['itemName'] as String);
+    });
+
+    List<Widget> cards = [];
+    
+    // Create a card for each item
+    for (final item in sortedItems) {
+      final itemName = item['itemName'] as String;
+      final totalQuantity = item['quantity'] as int;
+      final trackingType = item['trackingType'] as String;
+      final progress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+      final processedQuantity = progress['processedQuantity'] as int;
+      final isComplete = progress['isComplete'] as bool;
+
+      // Create appropriate card based on tracking type
+      if (trackingType == 'location') {
+        // Bulk Item Card
+        cards.add(_buildBulkItemCard(itemName, totalQuantity, processedQuantity, isComplete));
+      } else {
+        // Individual Item Card
+        cards.add(_buildIndividualItemCard(itemName, totalQuantity, processedQuantity, isComplete));
+      }
+    }
+
+    return cards;
+  }
+
+  // Build bulk item card (item-specific bulk functionality)
+  Widget _buildBulkItemCard(String itemName, int totalQuantity, int processedQuantity, bool isComplete) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: isComplete 
+              ? const Color(0xFF4DB6AC).withValues(alpha: 0.5)
+              : const Color(0xFF4DB6AC).withValues(alpha: 0.3),
+          width: 1.5,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Header with item info
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFA726).withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const Icon(
+                    Icons.inventory_2,
+                    color: Color(0xFFFFA726),
+                    size: 24,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        itemName,
+                        style: GoogleFonts.roboto(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF0D47A1),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Bulk Item',
+                        style: GoogleFonts.roboto(
+                          fontSize: 12,
+                          color: Colors.grey.shade600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: isComplete
+                        ? const Color(0xFF4DB6AC).withValues(alpha: 0.1)
+                        : const Color(0xFFFFA726).withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '$processedQuantity/$totalQuantity',
+                    style: GoogleFonts.roboto(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: isComplete
+                          ? const Color(0xFF4DB6AC)
+                          : const Color(0xFFFFA726),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            
+            const SizedBox(height: 16),
+            
+            // Action Buttons Row (item-specific bulk functionality)
+            Row(
+              children: [
+                // Add Items Button
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: _isUpdating || isComplete 
+                        ? null 
+                        : () => _addBulkItemForSpecificItem(itemName),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: isComplete 
+                          ? Colors.grey[400]
+                          : const Color(0xFF4DB6AC),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    icon: isComplete
+                        ? const Icon(Icons.check_circle, size: 18)
+                        : const Icon(Icons.add, size: 18),
+                    label: Text(
+                      isComplete ? 'Complete' : 'Add Items',
+                      style: GoogleFonts.roboto(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+                
+                const SizedBox(width: 12),
+                
+                // Bulk Add Button
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _isUpdating || isComplete 
+                        ? null 
+                        : () => _showBulkAddDialogForSpecificItem(itemName),
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(
+                        color: isComplete 
+                            ? Colors.grey[400]!
+                            : const Color(0xFF4DB6AC)
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    icon: Icon(
+                      Icons.add_box,
+                      size: 18, 
+                      color: isComplete 
+                          ? Colors.grey[400]
+                          : const Color(0xFF4DB6AC)
+                    ),
+                    label: Text(
+                      'Bulk Add',
+                      style: GoogleFonts.roboto(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: isComplete 
+                            ? Colors.grey[400]
+                            : const Color(0xFF4DB6AC),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            
+            // Progress Bar
+            const SizedBox(height: 16),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Progress',
+                        style: GoogleFonts.roboto(
+                          fontSize: 12,
+                          color: Colors.grey[600],
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      Text(
+                        '$processedQuantity/$totalQuantity items',
+                        style: GoogleFonts.roboto(
+                          fontSize: 12,
+                          color: Colors.grey[600],
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: LinearProgressIndicator(
+                      value: totalQuantity > 0 
+                          ? processedQuantity / totalQuantity 
+                          : 0.0,
+                      backgroundColor: Colors.grey[200],
+                      valueColor: AlwaysStoppedAnimation<Color>(
+                        isComplete ? const Color(0xFF4DB6AC) : const Color(0xFFFFA726)
+                      ),
+                      minHeight: 6,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            
+            // Remove Buttons (show only if there are items to remove)
+            if (processedQuantity > 0) ...[
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  // Single Remove Button
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _isUpdating ? null : () => _removeBulkItemForSpecificItem(itemName),
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(color: Color(0xFFFFA726)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                      icon: const Icon(
+                        Icons.remove, 
+                        size: 18, 
+                        color: Color(0xFFFFA726)
+                      ),
+                      label: Text(
+                        'Remove Item',
+                        style: GoogleFonts.roboto(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFFFFA726),
+                        ),
+                      ),
+                    ),
+                  ),
+                  
+                  const SizedBox(width: 12),
+                  
+                  // Bulk Remove Button
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _isUpdating ? null : () => _showBulkRemoveDialogForSpecificItem(itemName),
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(color: Color(0xFFE53935)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                      icon: const Icon(
+                        Icons.remove_circle_outline, 
+                        size: 18, 
+                        color: Color(0xFFE53935)
+                      ),
+                      label: Text(
+                        'Bulk Remove',
+                        style: GoogleFonts.roboto(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFFE53935),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  // Build individual item card (enhanced with progress tracking and better design)
+  Widget _buildIndividualItemCard(String itemName, int totalQuantity, int processedQuantity, bool isComplete) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: isComplete 
+              ? const Color(0xFF4DB6AC).withValues(alpha: 0.5)
+              : const Color(0xFF4DB6AC).withValues(alpha: 0.3),
+          width: 1.5,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Header with item info
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF4DB6AC).withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const Icon(
+                    Icons.qr_code_scanner,
+                    color: Color(0xFF4DB6AC),
+                    size: 24,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        itemName,
+                        style: GoogleFonts.roboto(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF0D47A1),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Individual Tracking',
+                        style: GoogleFonts.roboto(
+                          fontSize: 12,
+                          color: Colors.grey.shade600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: isComplete
+                        ? const Color(0xFF4DB6AC).withValues(alpha: 0.1)
+                        : const Color(0xFFFFA726).withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '$processedQuantity/$totalQuantity',
+                    style: GoogleFonts.roboto(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: isComplete
+                          ? const Color(0xFF4DB6AC)
+                          : const Color(0xFFFFA726),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            
+            const SizedBox(height: 16),
+            
+            // Action Buttons Row
+            Row(
+              children: [
+                // Scan QR Button
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: _isUpdating || isComplete 
+                        ? null 
+                        : () => _startItemScanning(itemName),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: isComplete 
+                          ? Colors.grey[400]
+                          : const Color(0xFF4DB6AC),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    icon: Icon(
+                      isComplete 
+                          ? Icons.check_circle 
+                          : Icons.qr_code_scanner,
+                      size: 18,
+                    ),
+                    label: Text(
+                      isComplete ? 'Complete' : 'Scan QR',
+                      style: GoogleFonts.roboto(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+                
+                const SizedBox(width: 12),
+                
+                // Add Manually Button
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _isUpdating || isComplete 
+                        ? null 
+                        : () => _addManualItemForSpecificItem(itemName),
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(
+                        color: isComplete 
+                            ? Colors.grey[400]!
+                            : const Color(0xFF4DB6AC)
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    icon: Icon(
+                      Icons.add,
+                      size: 18, 
+                      color: isComplete 
+                          ? Colors.grey[400]
+                          : const Color(0xFF4DB6AC)
+                    ),
+                    label: Text(
+                      'Add Manually',
+                      style: GoogleFonts.roboto(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: isComplete 
+                            ? Colors.grey[400]
+                            : const Color(0xFF4DB6AC),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            
+            // Progress Bar
+            const SizedBox(height: 16),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Scanning Progress',
+                        style: GoogleFonts.roboto(
+                          fontSize: 12,
+                          color: Colors.grey[600],
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      Text(
+                        '$processedQuantity/$totalQuantity scanned',
+                        style: GoogleFonts.roboto(
+                          fontSize: 12,
+                          color: Colors.grey[600],
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: LinearProgressIndicator(
+                      value: totalQuantity > 0 
+                          ? processedQuantity / totalQuantity 
+                          : 0.0,
+                      backgroundColor: Colors.grey[200],
+                      valueColor: AlwaysStoppedAnimation<Color>(
+                        isComplete ? const Color(0xFF4DB6AC) : const Color(0xFFFFA726)
+                      ),
+                      minHeight: 6,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            
+            // Individual Item Status List (show if there are processed items)
+            if (processedQuantity > 0) ...[
+              const SizedBox(height: 16),
+              Container(
+                width: double.infinity,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.list_alt,
+                          size: 16,
+                          color: Colors.grey[600],
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Scanned Items',
+                          style: GoogleFonts.roboto(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.grey[700],
+                          ),
+                        ),
+                        const Spacer(),
+                        Text(
+                          '$processedQuantity items',
+                          style: GoogleFonts.roboto(
+                            fontSize: 12,
+                            color: Colors.grey[600],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    // Display each scanned item
+                    ..._getScannedItemsForItem(itemName).map((shipmentItem) => 
+                      _buildIndividualItemTile(shipmentItem)
+                    ).toList(),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  // Get scanned items for a specific item name
+  List<ShipmentItem> _getScannedItemsForItem(String itemName) {
+    // For now, return all individual items since ShipmentItem doesn't have itemName
+    // In a more complete implementation, you could filter by inventory ID or add itemName field
+    return _shipmentItems.where((item) => 
+      (item.qrCode != null || item.serialNumber != null) && 
+      (item.status == 'scanned' || item.status == 'selected' || item.status == 'manual')
+    ).toList();
+  }
+
+  // Build individual item tile (similar to old repo structure)
+  Widget _buildIndividualItemTile(ShipmentItem item) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFFE0E0E0)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.03),
+            blurRadius: 2,
+            offset: const Offset(0, 1),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          // Remove Button (trash icon) - moved to left side, made orange
+          GestureDetector(
+            onTap: () => _removeShipmentItem(item),
+            child: Container(
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFA726).withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: const Color(0xFFFFA726).withValues(alpha: 0.3),
+                ),
+              ),
+              child: const Icon(
+                Icons.delete_outline,
+                color: Color(0xFFFFA726),
+                size: 16,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          
+          // Item Information (expandable middle section)
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Show QR code info for individual items (serial numbers not displayed)
+                if (item.qrCode != null) ...[
+                  Row(
+                    children: [
+                      Icon(Icons.qr_code, size: 14, color: Colors.grey.shade600),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          'QR: ${item.qrCode}',
+                          style: GoogleFonts.roboto(
+                            fontSize: 12,
+                            color: Colors.grey.shade700,
+                            fontWeight: FontWeight.w500,
+                          ),
+                          softWrap: true,
+                        ),
+                      ),
+                    ],
+                  ),
+                ] else ...[
+                  Text(
+                    'Item added manually',
+                    style: GoogleFonts.roboto(
+                      fontSize: 12,
+                      color: Colors.grey.shade600,
+                      fontStyle: FontStyle.italic,
+                    ),
+                    softWrap: true,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -2693,8 +5150,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                 ),
               ] else if (_currentShipment.status == 'processing') ...[
                 // Show Complete Shipment button if all items are processed
-                if ((_inventoryTrackingType == 'location' && _bulkProcessedQuantity == _currentShipment.quantity) ||
-                    (_inventoryTrackingType == 'per_item' && _shipmentItems.length == _currentShipment.quantity)) ...[
+                if (_areAllItemsComplete()) ...[
                   SizedBox(
                     width: double.infinity,
                     child: ElevatedButton.icon(
@@ -2731,425 +5187,10 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                 ],
               ],
               
-              // Item Processing Card for incoming shipments in processing status
+              // Dynamic Item Processing Cards for incoming shipments in processing status
+              // This supports multiple cards: bulk items (location tracking) first, then individual items (per_item tracking)
               if (_currentShipment.type == 'incoming' && _currentShipment.status == 'processing') ...[
-                Container(
-                  width: double.infinity,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: const Color(0xFF4DB6AC).withValues(alpha: 0.3),
-                      width: 1.5,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.05),
-                        blurRadius: 12,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // Header
-                        Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(8),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF4DB6AC).withValues(alpha: 0.1),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Icon(
-                                Icons.inventory_2,
-                                color: const Color(0xFF4DB6AC),
-                                size: 24,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                _isLoadingTrackingType 
-                                    ? 'Loading...'
-                                    : _inventoryTrackingType == 'location'
-                                        ? 'Process Bulk Items'
-                                        : 'Process Individual Items',
-                                style: GoogleFonts.roboto(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.w600,
-                                  color: const Color(0xFF0D47A1),
-                                ),
-                              ),
-                            ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: (_inventoryTrackingType == 'location' 
-                                    ? _bulkProcessedQuantity == _currentShipment.quantity
-                                    : _shipmentItems.length == _currentShipment.quantity)
-                                    ? Color(0xFF4DB6AC).withValues(alpha: 0.1)
-                                    : const Color(0xFFFFA726).withValues(alpha: 0.1),
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Text(
-                                _inventoryTrackingType == 'location' 
-                                    ? '$_bulkProcessedQuantity/${_currentShipment.quantity}'
-                                    : '${_shipmentItems.length}/${_currentShipment.quantity}',
-                                style: GoogleFonts.roboto(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold,
-                                  color: (_inventoryTrackingType == 'location' 
-                                      ? _bulkProcessedQuantity == _currentShipment.quantity
-                                      : _shipmentItems.length == _currentShipment.quantity)
-                                      ? Color(0xFF4DB6AC)
-                                      : const Color(0xFFFFA726),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        
-                        const SizedBox(height: 16),
-                        
-                        // Action Buttons
-                        Row(
-                          children: [
-                            // Scan Items Button
-                            Expanded(
-                              child: ElevatedButton.icon(
-                                onPressed: _isUpdating 
-                                    ? null 
-                                    : ((_inventoryTrackingType == 'location' && _bulkProcessedQuantity >= _currentShipment.quantity) ||
-                                       (_inventoryTrackingType == 'per_item' && _shipmentItems.length >= _currentShipment.quantity))
-                                        ? null
-                                        : _inventoryTrackingType == 'location'
-                                            ? _addBulkItem
-                                            : _startIncomingItemScanning,
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: ((_inventoryTrackingType == 'location' && _bulkProcessedQuantity >= _currentShipment.quantity) ||
-                                                   (_inventoryTrackingType == 'per_item' && _shipmentItems.length >= _currentShipment.quantity))
-                                      ? Colors.grey[400]
-                                      : const Color(0xFF4DB6AC),
-                                  foregroundColor: Colors.white,
-                                  padding: const EdgeInsets.symmetric(vertical: 12),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                ),
-                                icon: Icon(
-                                  _inventoryTrackingType == 'location' 
-                                      ? Icons.add 
-                                      : Icons.qr_code_scanner, 
-                                  size: 18
-                                ),
-                                label: Text(
-                                  _inventoryTrackingType == 'location'
-                                      ? 'Add Item'
-                                      : 'Scan Items',
-                                  style: GoogleFonts.roboto(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            
-                            const SizedBox(width: 12),
-                            
-                            // Add Manually Button (for individual items) / Bulk Add Button (for location-based)
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: _isUpdating 
-                                    ? null 
-                                    : ((_inventoryTrackingType == 'location' && _bulkProcessedQuantity >= _currentShipment.quantity) ||
-                                       (_inventoryTrackingType == 'per_item' && _shipmentItems.length >= _currentShipment.quantity))
-                                        ? null
-                                        : _inventoryTrackingType == 'location'
-                                            ? _showBulkAddDialog
-                                            : _addIncomingManualItem,
-                                style: OutlinedButton.styleFrom(
-                                  side: BorderSide(
-                                    color: ((_inventoryTrackingType == 'location' && _bulkProcessedQuantity >= _currentShipment.quantity) ||
-                                           (_inventoryTrackingType == 'per_item' && _shipmentItems.length >= _currentShipment.quantity))
-                                        ? Colors.grey[400]!
-                                        : const Color(0xFF4DB6AC)
-                                  ),
-                                  padding: const EdgeInsets.symmetric(vertical: 12),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                ),
-                                icon: Icon(
-                                  _inventoryTrackingType == 'location'
-                                      ? Icons.add_box
-                                      : Icons.add, 
-                                  size: 18, 
-                                  color: ((_inventoryTrackingType == 'location' && _bulkProcessedQuantity >= _currentShipment.quantity) ||
-                                         (_inventoryTrackingType == 'per_item' && _shipmentItems.length >= _currentShipment.quantity))
-                                      ? Colors.grey[400]
-                                      : const Color(0xFF4DB6AC)
-                                ),
-                                label: Text(
-                                  _inventoryTrackingType == 'location'
-                                      ? 'Bulk Add'
-                                      : 'Add Manually',
-                                  style: GoogleFonts.roboto(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                    color: ((_inventoryTrackingType == 'location' && _bulkProcessedQuantity >= _currentShipment.quantity) ||
-                                           (_inventoryTrackingType == 'per_item' && _shipmentItems.length >= _currentShipment.quantity))
-                                        ? Colors.grey[400]
-                                        : const Color(0xFF4DB6AC),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        
-                        // Progress Bar (for bulk mode)
-                        if (_inventoryTrackingType == 'location') ...[
-                          const SizedBox(height: 12),
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Text(
-                                      'Progress',
-                                      style: GoogleFonts.roboto(
-                                        fontSize: 12,
-                                        color: Colors.grey[600],
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                    ),
-                                    Text(
-                                      '$_bulkProcessedQuantity/${_currentShipment.quantity} items',
-                                      style: GoogleFonts.roboto(
-                                        fontSize: 12,
-                                        color: Colors.grey[600],
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 4),
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(4),
-                                  child: LinearProgressIndicator(
-                                    value: _currentShipment.quantity > 0 
-                                        ? _bulkProcessedQuantity / _currentShipment.quantity 
-                                        : 0.0,
-                                    backgroundColor: Colors.grey[200],
-                                    valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF4DB6AC)),
-                                    minHeight: 6,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          
-                          // Remove Buttons (below progress bar)
-                          if (_bulkProcessedQuantity > 0) ...[
-                            const SizedBox(height: 12),
-                            Row(
-                              children: [
-                                // Single Remove Button
-                                Expanded(
-                                  child: OutlinedButton.icon(
-                                    onPressed: _isUpdating ? null : _removeBulkItem,
-                                    style: OutlinedButton.styleFrom(
-                                      side: const BorderSide(color: Color(0xFFFFA726)),
-                                      padding: const EdgeInsets.symmetric(vertical: 12),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                    ),
-                                    icon: const Icon(
-                                      Icons.remove, 
-                                      size: 18, 
-                                      color: Color(0xFFFFA726)
-                                    ),
-                                    label: Text(
-                                      'Remove Item',
-                                      style: GoogleFonts.roboto(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w600,
-                                        color: const Color(0xFFFFA726),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                
-                                const SizedBox(width: 12),
-                                
-                                // Bulk Remove Button
-                                Expanded(
-                                  child: OutlinedButton.icon(
-                                    onPressed: _isUpdating ? null : _showBulkRemoveDialog,
-                                    style: OutlinedButton.styleFrom(
-                                      side: const BorderSide(color: Color(0xFFE53935)),
-                                      padding: const EdgeInsets.symmetric(vertical: 12),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                    ),
-                                    icon: const Icon(
-                                      Icons.remove_circle_outline, 
-                                      size: 18, 
-                                      color: Color(0xFFE53935)
-                                    ),
-                                    label: Text(
-                                      'Bulk Remove',
-                                      style: GoogleFonts.roboto(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w600,
-                                        color: const Color(0xFFE53935),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ],
-                        
-                        // Items List
-                        if (_shipmentItems.isNotEmpty) ...[
-                          const SizedBox(height: 16),
-                          Container(
-                            decoration: BoxDecoration(
-                              color: Colors.grey[50],
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: Colors.grey[200]!),
-                            ),
-                            child: Column(
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.all(12),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFF4DB6AC).withValues(alpha: 0.1),
-                                    borderRadius: const BorderRadius.only(
-                                      topLeft: Radius.circular(8),
-                                      topRight: Radius.circular(8),
-                                    ),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        Icons.list_alt,
-                                        color: const Color(0xFF4DB6AC),
-                                        size: 16,
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Text(
-                                        'Added Items',
-                                        style: GoogleFonts.roboto(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w600,
-                                          color: const Color(0xFF0D47A1),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                ListView.separated(
-                                  shrinkWrap: true,
-                                  physics: const NeverScrollableScrollPhysics(),
-                                  itemCount: _shipmentItems.length,
-                                  separatorBuilder: (context, index) => Divider(
-                                    height: 1,
-                                    color: Colors.grey[200],
-                                  ),
-                                  itemBuilder: (context, index) {
-                                    final item = _shipmentItems[index];
-                                    return Container(
-                                      padding: const EdgeInsets.all(12),
-                                      child: Row(
-                                        children: [
-                                          Container(
-                                            width: 32,
-                                            height: 32,
-                                            decoration: BoxDecoration(
-                                              color: const Color(0xFFFFA726).withValues(alpha: 0.1),
-                                              borderRadius: BorderRadius.circular(16),
-                                            ),
-                                            child: InkWell(
-                                              onTap: () => _showRemoveItemDialog(index),
-                                              borderRadius: BorderRadius.circular(16),
-                                              child: Icon(
-                                                Icons.delete_outline,
-                                                size: 16,
-                                                color: const Color(0xFFFFA726),
-                                              ),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 12),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  item.qrCode ?? 'No QR Code',
-                                                  style: GoogleFonts.roboto(
-                                                    fontSize: 13,
-                                                    fontWeight: FontWeight.w500,
-                                                    color: const Color(0xFF0D47A1),
-                                                  ),
-                                                ),
-                                                if (item.serialNumber != null) ...[
-                                                  const SizedBox(height: 2),
-                                                  Text(
-                                                    'Serial: ${item.serialNumber}',
-                                                    style: GoogleFonts.roboto(
-                                                      fontSize: 11,
-                                                      color: Colors.grey[600],
-                                                    ),
-                                                  ),
-                                                ],
-                                              ],
-                                            ),
-                                          ),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                            decoration: BoxDecoration(
-                                              color: item.status == 'manual' 
-                                                  ? const Color(0xFFFFA726).withValues(alpha: 0.1)
-                                                  : const Color(0xFF4DB6AC).withValues(alpha: 0.1),
-                                              borderRadius: BorderRadius.circular(4),
-                                            ),
-                                            child: Text(
-                                              item.status == 'manual' ? 'Manual' : 'Scanned',
-                                              style: GoogleFonts.roboto(
-                                                fontSize: 10,
-                                                fontWeight: FontWeight.w500,
-                                                color: item.status == 'manual' 
-                                                    ? const Color(0xFFFFA726)
-                                                    : const Color(0xFF4DB6AC),
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    );
-                                  },
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
+                ..._buildDynamicActionCards(),
               ],
             ],
 
@@ -3192,7 +5233,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                           )
                         : const Icon(Icons.play_arrow, size: 20),
                     label: Text(
-                      _isUpdating ? 'Starting...' : 'Begin Preparing',
+                      _isUpdating ? 'Starting...' : 'Begin Preparing Shipment',
                       style: GoogleFonts.roboto(
                         fontSize: 16,
                         fontWeight: FontWeight.w600,
@@ -3200,459 +5241,18 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                     ),
                   ),
                 ),
-              ] else if (_currentShipment.status == 'preparing') ...[
-                // Show Complete Shipment button if all items are processed
-                if ((_inventoryTrackingType == 'location' && _bulkProcessedQuantity == _currentShipment.quantity) ||
-                    (_inventoryTrackingType == 'per_item' && _shipmentItems.length == _currentShipment.quantity)) ...[
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton.icon(
-                      onPressed: _isUpdating ? null : _completeOutgoingShipment,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF4DB6AC),
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 16),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        elevation: 2,
-                      ),
-                      icon: _isUpdating 
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                              ),
-                            )
-                          : const Icon(Icons.check_circle, size: 20),
-                      label: Text(
-                        _isUpdating ? 'Completing...' : 'Complete Shipment',
-                        style: GoogleFonts.roboto(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                ],
               ],
-              
-              // Item Processing Card for outgoing shipments in preparing status
-              if (_currentShipment.type == 'outgoing' && _currentShipment.status == 'preparing') ...[
-                Container(
-                  width: double.infinity,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: const Color(0xFF4DB6AC).withValues(alpha: 0.3),
-                      width: 1.5,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.05),
-                        blurRadius: 12,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // Header
-                        Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(8),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF4DB6AC).withValues(alpha: 0.1),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Icon(
-                                Icons.local_shipping,
-                                color: const Color(0xFF4DB6AC),
-                                size: 24,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                _isLoadingTrackingType 
-                                    ? 'Loading...'
-                                    : _inventoryTrackingType == 'location'
-                                        ? 'Prepare Bulk Items'
-                                        : 'Prepare Individual Items',
-                                style: GoogleFonts.roboto(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.w600,
-                                  color: const Color(0xFF0D47A1),
-                                ),
-                              ),
-                            ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: (_inventoryTrackingType == 'location' 
-                                    ? _bulkProcessedQuantity == _currentShipment.quantity
-                                    : _shipmentItems.length == _currentShipment.quantity)
-                                    ? Color(0xFF4DB6AC).withValues(alpha: 0.1)
-                                    : const Color(0xFFFFA726).withValues(alpha: 0.1),
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Text(
-                                _inventoryTrackingType == 'location' 
-                                    ? '$_bulkProcessedQuantity/${_currentShipment.quantity}'
-                                    : '${_shipmentItems.length}/${_currentShipment.quantity}',
-                                style: GoogleFonts.roboto(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold,
-                                  color: (_inventoryTrackingType == 'location' 
-                                      ? _bulkProcessedQuantity == _currentShipment.quantity
-                                      : _shipmentItems.length == _currentShipment.quantity)
-                                      ? Color(0xFF4DB6AC)
-                                      : const Color(0xFFFFA726),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        
-                        const SizedBox(height: 16),
-                        
-                        // Action Buttons
-                        Row(
-                          children: [
-                            // Prepare Items Button
-                            Expanded(
-                              child: ElevatedButton.icon(
-                                onPressed: _isUpdating 
-                                    ? null 
-                                    : ((_inventoryTrackingType == 'location' && _bulkProcessedQuantity >= _currentShipment.quantity) ||
-                                       (_inventoryTrackingType == 'per_item' && _shipmentItems.length >= _currentShipment.quantity))
-                                        ? null
-                                        : _inventoryTrackingType == 'location'
-                                            ? _addBulkItem
-                                            : _navigateToScanner,
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: ((_inventoryTrackingType == 'location' && _bulkProcessedQuantity >= _currentShipment.quantity) ||
-                                                   (_inventoryTrackingType == 'per_item' && _shipmentItems.length >= _currentShipment.quantity))
-                                      ? Colors.grey[400]
-                                      : const Color(0xFF4DB6AC),
-                                  foregroundColor: Colors.white,
-                                  padding: const EdgeInsets.symmetric(vertical: 12),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                ),
-                                icon: Icon(
-                                  _inventoryTrackingType == 'location' 
-                                      ? Icons.add 
-                                      : Icons.qr_code_scanner, 
-                                  size: 18
-                                ),
-                                label: Text(
-                                  _inventoryTrackingType == 'location'
-                                      ? 'Add Item'
-                                      : 'Scan Items',
-                                  style: GoogleFonts.roboto(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            
-                            const SizedBox(width: 12),
-                            
-                            // Add Manually Button (for individual items) / Bulk Add Button (for location-based)
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: _isUpdating 
-                                    ? null 
-                                    : ((_inventoryTrackingType == 'location' && _bulkProcessedQuantity >= _currentShipment.quantity) ||
-                                       (_inventoryTrackingType == 'per_item' && _shipmentItems.length >= _currentShipment.quantity))
-                                        ? null
-                                        : _inventoryTrackingType == 'location'
-                                            ? _showBulkAddDialog
-                                            : _navigateToManualSelection,
-                                style: OutlinedButton.styleFrom(
-                                  side: BorderSide(
-                                    color: ((_inventoryTrackingType == 'location' && _bulkProcessedQuantity >= _currentShipment.quantity) ||
-                                           (_inventoryTrackingType == 'per_item' && _shipmentItems.length >= _currentShipment.quantity))
-                                        ? Colors.grey[400]!
-                                        : const Color(0xFF4DB6AC)
-                                  ),
-                                  padding: const EdgeInsets.symmetric(vertical: 12),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                ),
-                                icon: Icon(
-                                  _inventoryTrackingType == 'location'
-                                      ? Icons.add_box
-                                      : Icons.add, 
-                                  size: 18, 
-                                  color: ((_inventoryTrackingType == 'location' && _bulkProcessedQuantity >= _currentShipment.quantity) ||
-                                         (_inventoryTrackingType == 'per_item' && _shipmentItems.length >= _currentShipment.quantity))
-                                      ? Colors.grey[400]
-                                      : const Color(0xFF4DB6AC)
-                                ),
-                                label: Text(
-                                  _inventoryTrackingType == 'location'
-                                      ? 'Bulk Add'
-                                      : 'Add Manually',
-                                  style: GoogleFonts.roboto(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                    color: ((_inventoryTrackingType == 'location' && _bulkProcessedQuantity >= _currentShipment.quantity) ||
-                                           (_inventoryTrackingType == 'per_item' && _shipmentItems.length >= _currentShipment.quantity))
-                                        ? Colors.grey[400]
-                                        : const Color(0xFF4DB6AC),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        
-                        // Progress Bar (for bulk mode)
-                        if (_inventoryTrackingType == 'location') ...[
-                          const SizedBox(height: 12),
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Text(
-                                      'Progress',
-                                      style: GoogleFonts.roboto(
-                                        fontSize: 12,
-                                        color: Colors.grey[600],
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                    ),
-                                    Text(
-                                      '$_bulkProcessedQuantity/${_currentShipment.quantity} items',
-                                      style: GoogleFonts.roboto(
-                                        fontSize: 12,
-                                        color: Colors.grey[600],
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 4),
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(4),
-                                  child: LinearProgressIndicator(
-                                    value: _currentShipment.quantity > 0 
-                                        ? _bulkProcessedQuantity / _currentShipment.quantity 
-                                        : 0.0,
-                                    backgroundColor: Colors.grey[200],
-                                    valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF4DB6AC)),
-                                    minHeight: 6,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          
-                          // Remove Buttons (below progress bar)
-                          if (_bulkProcessedQuantity > 0) ...[
-                            const SizedBox(height: 12),
-                            Row(
-                              children: [
-                                // Single Remove Button
-                                Expanded(
-                                  child: OutlinedButton.icon(
-                                    onPressed: _isUpdating ? null : _removeBulkItem,
-                                    style: OutlinedButton.styleFrom(
-                                      side: const BorderSide(color: Color(0xFFFFA726)),
-                                      padding: const EdgeInsets.symmetric(vertical: 12),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                    ),
-                                    icon: const Icon(
-                                      Icons.remove, 
-                                      size: 18, 
-                                      color: Color(0xFFFFA726)
-                                    ),
-                                    label: Text(
-                                      'Remove Item',
-                                      style: GoogleFonts.roboto(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w600,
-                                        color: const Color(0xFFFFA726),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                
-                                const SizedBox(width: 12),
-                                
-                                // Bulk Remove Button
-                                Expanded(
-                                  child: OutlinedButton.icon(
-                                    onPressed: _isUpdating ? null : _showBulkRemoveDialog,
-                                    style: OutlinedButton.styleFrom(
-                                      side: const BorderSide(color: Color(0xFFE53935)),
-                                      padding: const EdgeInsets.symmetric(vertical: 12),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                    ),
-                                    icon: const Icon(
-                                      Icons.remove_circle_outline, 
-                                      size: 18, 
-                                      color: Color(0xFFE53935)
-                                    ),
-                                    label: Text(
-                                      'Bulk Remove',
-                                      style: GoogleFonts.roboto(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w600,
-                                        color: const Color(0xFFE53935),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ],
-                        
-                        // Items List / Bulk Progress Display (Outgoing)
-                        if ((_inventoryTrackingType == 'per_item' && _shipmentItems.isNotEmpty) ||
-                            (_inventoryTrackingType == 'location' && _bulkProcessedQuantity > 0)) ...[
-                          const SizedBox(height: 16),
-                          Container(
-                            decoration: BoxDecoration(
-                              color: Colors.grey[50],
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: Colors.grey[200]!),
-                            ),
-                            child: Column(
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.all(12),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFF4DB6AC).withValues(alpha: 0.1),
-                                    borderRadius: const BorderRadius.only(
-                                      topLeft: Radius.circular(8),
-                                      topRight: Radius.circular(8),
-                                    ),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        Icons.list_alt,
-                                        color: const Color(0xFF4DB6AC),
-                                        size: 16,
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Text(
-                                        _inventoryTrackingType == 'location' 
-                                            ? 'Bulk Items Processed'
-                                            : 'Selected Items',
-                                        style: GoogleFonts.roboto(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w600,
-                                          color: const Color(0xFF0D47A1),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                ListView.separated(
-                                  shrinkWrap: true,
-                                  physics: const NeverScrollableScrollPhysics(),
-                                  itemCount: _shipmentItems.length,
-                                  separatorBuilder: (context, index) => Divider(
-                                    height: 1,
-                                    color: Colors.grey[200],
-                                  ),
-                                  itemBuilder: (context, index) {
-                                    final item = _shipmentItems[index];
-                                    return Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                                      child: Row(
-                                        children: [
-                                          Container(
-                                            width: 8,
-                                            height: 8,
-                                            decoration: const BoxDecoration(
-                                              color: Color(0xFF4DB6AC),
-                                              shape: BoxShape.circle,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 12),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  item.serialNumber ?? 'Item ${item.inventoryItemId?.substring(0, 8) ?? 'Unknown'}...',
-                                                  style: GoogleFonts.roboto(
-                                                    fontSize: 13,
-                                                    fontWeight: FontWeight.w500,
-                                                    color: const Color(0xFF0D47A1),
-                                                  ),
-                                                ),
-                                                if (item.inventoryItemId != null) ...[
-                                                  const SizedBox(height: 2),
-                                                  Text(
-                                                    'ID: ${item.inventoryItemId!.substring(0, 8)}...',
-                                                    style: GoogleFonts.roboto(
-                                                      fontSize: 11,
-                                                      color: Colors.grey[600],
-                                                    ),
-                                                  ),
-                                                ],
-                                              ],
-                                            ),
-                                          ),
-                                          IconButton(
-                                            onPressed: () => _removeShipmentItem(item),
-                                            icon: const Icon(
-                                              Icons.delete_outline,
-                                              color: Color(0xFFFFA726),
-                                              size: 18,
-                                            ),
-                                            padding: EdgeInsets.zero,
-                                            constraints: const BoxConstraints(
-                                              minWidth: 32,
-                                              minHeight: 32,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    );
-                                  },
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-              ] else if (_currentShipment.status == 'in_transit') ...[
-                // Complete Delivery Button
+            ],
+
+            // Dynamic Item Processing Cards for outgoing shipments in preparing status
+            // This matches the incoming shipment structure: supports multiple cards for different item types
+            if (_currentShipment.type == 'outgoing' && _currentShipment.status == 'preparing') ...[
+              // Complete Shipment Button for outgoing shipments (moved to top)
+              if (_areAllItemsComplete()) ...[
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton.icon(
-                    onPressed: _isUpdating ? null : _completeDelivery,
+                    onPressed: _isUpdating ? null : _completeOutgoingShipment,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: const Color(0xFF4DB6AC),
                       foregroundColor: Colors.white,
@@ -3673,7 +5273,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                           )
                         : const Icon(Icons.check_circle, size: 20),
                     label: Text(
-                      _isUpdating ? 'Completing...' : 'Complete delivery',
+                      _isUpdating ? 'Completing...' : 'Complete',
                       style: GoogleFonts.roboto(
                         fontSize: 16,
                         fontWeight: FontWeight.w600,
@@ -3681,11 +5281,1357 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                     ),
                   ),
                 ),
+                const SizedBox(height: 24),
               ],
+              
+              ..._buildOutgoingActionCards(),
+            ],
+
+            // Actions for outgoing shipments in in_transit status
+            if (_currentShipment.type == 'outgoing' && _currentShipment.status == 'in_transit') ...[
+              Text(
+                'Actions',
+                style: GoogleFonts.roboto(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                  color: const Color(0xFF0D47A1),
+                ),
+              ),
+              const SizedBox(height: 12),
+              
+              // Delivered Button for outgoing shipments in transit
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  onPressed: _isUpdating ? null : _markAsDelivered,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF4DB6AC),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    elevation: 2,
+                  ),
+                  icon: _isUpdating 
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                          ),
+                        )
+                      : const Icon(Icons.check_circle, size: 20),
+                  label: Text(
+                    _isUpdating ? 'Updating...' : 'Delivered',
+                    style: GoogleFonts.roboto(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
             ],
           ],
         ),
       ),
     );
+  }
+
+  // Build outgoing action cards for selecting items from inventory
+  List<Widget> _buildOutgoingActionCards() {
+    if (_isLoadingShipmentItems) {
+      return [
+        Container(
+          width: double.infinity,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: const Color(0xFF4DB6AC).withValues(alpha: 0.3),
+              width: 1.5,
+            ),
+          ),
+          child: const Padding(
+            padding: EdgeInsets.all(20),
+            child: Center(
+              child: CircularProgressIndicator(
+                valueColor: AlwaysStoppedAnimation<Color>(Color(0xFF4DB6AC)),
+              ),
+            ),
+          ),
+        ),
+      ];
+    }
+
+    if (_actualShipmentItems.isEmpty) {
+      return [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: Colors.grey.shade50,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: Colors.grey.shade300),
+          ),
+          child: Column(
+            children: [
+              Icon(
+                Icons.inbox_outlined,
+                size: 48,
+                color: Colors.grey.shade400,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'No Items to Process',
+                style: GoogleFonts.roboto(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.grey.shade600,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'This shipment has no items that need to be prepared.',
+                style: GoogleFonts.roboto(
+                  fontSize: 14,
+                  color: Colors.grey.shade500,
+                ),
+                textAlign: TextAlign.center,
+              ),
+            ],
+          ),
+        ),
+      ];
+    }
+
+    // Sort items: bulk items (location) first, then individual items (per_item) - same as incoming
+    final sortedItems = List<Map<String, dynamic>>.from(_actualShipmentItems);
+    sortedItems.sort((a, b) {
+      // Bulk items ('location') should come before individual items ('per_item')
+      if (a['trackingType'] == 'location' && b['trackingType'] == 'per_item') {
+        return -1;
+      } else if (a['trackingType'] == 'per_item' && b['trackingType'] == 'location') {
+        return 1;
+      }
+      // If same type, sort by name
+      return (a['itemName'] as String).compareTo(b['itemName'] as String);
+    });
+
+    List<Widget> cards = [];
+    
+    // Create a card for each item
+    for (final item in sortedItems) {
+      final itemName = item['itemName'] as String;
+      final trackingType = item['trackingType'] as String;
+      final totalQuantity = item['quantity'] as int;
+      
+      final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+      final processedQuantity = currentProgress['processedQuantity'] as int;
+      final isComplete = currentProgress['isComplete'] as bool;
+      
+      // Create appropriate card based on tracking type
+      if (trackingType == 'location') {
+        cards.add(_buildOutgoingBulkItemCard(itemName, totalQuantity, processedQuantity, isComplete));
+      } else {
+        cards.add(_buildOutgoingIndividualItemCard(itemName, totalQuantity, processedQuantity, isComplete));
+      }
+    }
+    
+    return cards;
+  }
+
+  // Build bulk item card for outgoing shipments (EXACT copy of incoming design)
+  Widget _buildOutgoingBulkItemCard(String itemName, int totalQuantity, int processedQuantity, bool isComplete) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: isComplete 
+              ? const Color(0xFF4DB6AC).withValues(alpha: 0.5)
+              : const Color(0xFF4DB6AC).withValues(alpha: 0.3),
+          width: 1.5,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Header with item info
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFA726).withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const Icon(
+                    Icons.inventory_2,
+                    color: Color(0xFFFFA726),
+                    size: 24,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        itemName,
+                        style: GoogleFonts.roboto(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF0D47A1),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Bulk Item',
+                        style: GoogleFonts.roboto(
+                          fontSize: 12,
+                          color: Colors.grey.shade600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: isComplete
+                        ? const Color(0xFF4DB6AC).withValues(alpha: 0.1)
+                        : const Color(0xFFFFA726).withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '$processedQuantity/$totalQuantity',
+                    style: GoogleFonts.roboto(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: isComplete
+                          ? const Color(0xFF4DB6AC)
+                          : const Color(0xFFFFA726),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            
+            const SizedBox(height: 16),
+            
+            // Action Buttons Row
+            Row(
+              children: [
+                // Select Items Button (single add like incoming)
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: _isUpdating || isComplete 
+                        ? null 
+                        : () => _addBulkItemForSpecificItemOutgoing(itemName),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: isComplete 
+                          ? Colors.grey[400]
+                          : const Color(0xFF4DB6AC),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    icon: isComplete
+                        ? const Icon(Icons.check_circle, size: 18)
+                        : const Icon(Icons.add, size: 18),
+                    label: Text(
+                      isComplete ? 'Complete' : 'Add Item',
+                      style: GoogleFonts.roboto(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+                
+                const SizedBox(width: 12),
+                
+                // Bulk Select Button (multiple add like incoming)
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _isUpdating || isComplete 
+                        ? null 
+                        : () => _showBulkAddDialogForSpecificItemOutgoing(itemName),
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(
+                        color: isComplete 
+                            ? Colors.grey[400]!
+                            : const Color(0xFF4DB6AC)
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    icon: Icon(
+                      Icons.add_box,
+                      size: 18, 
+                      color: isComplete 
+                          ? Colors.grey[400]
+                          : const Color(0xFF4DB6AC)
+                    ),
+                    label: Text(
+                      'Bulk Select',
+                      style: GoogleFonts.roboto(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: isComplete 
+                            ? Colors.grey[400]
+                            : const Color(0xFF4DB6AC),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            
+            // Progress Bar
+            const SizedBox(height: 16),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Progress',
+                        style: GoogleFonts.roboto(
+                          fontSize: 12,
+                          color: Colors.grey[600],
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      Text(
+                        '$processedQuantity/$totalQuantity items',
+                        style: GoogleFonts.roboto(
+                          fontSize: 12,
+                          color: Colors.grey[600],
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: LinearProgressIndicator(
+                      value: totalQuantity > 0 
+                          ? processedQuantity / totalQuantity 
+                          : 0.0,
+                      backgroundColor: Colors.grey[200],
+                      valueColor: AlwaysStoppedAnimation<Color>(
+                        isComplete ? const Color(0xFF4DB6AC) : const Color(0xFFFFA726)
+                      ),
+                      minHeight: 6,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            
+            // Remove Buttons (show only if there are items to remove)
+            if (processedQuantity > 0) ...[
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  // Single Remove Button
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _isUpdating ? null : () => _removeBulkItemForOutgoing(itemName),
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(color: Color(0xFFFFA726)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                      icon: const Icon(
+                        Icons.remove, 
+                        size: 18, 
+                        color: Color(0xFFFFA726)
+                      ),
+                      label: Text(
+                        'Remove Item',
+                        style: GoogleFonts.roboto(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFFFFA726),
+                        ),
+                      ),
+                    ),
+                  ),
+                  
+                  const SizedBox(width: 12),
+                  
+                  // Bulk Remove Button
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _isUpdating ? null : () => _showBulkRemoveDialogForOutgoing(itemName),
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(color: Color(0xFFE53935)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                      icon: const Icon(
+                        Icons.remove_circle_outline, 
+                        size: 18, 
+                        color: Color(0xFFE53935)
+                      ),
+                      label: Text(
+                        'Bulk Remove',
+                        style: GoogleFonts.roboto(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFFE53935),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  // Build individual item card for outgoing shipments (EXACT copy of incoming design)
+  Widget _buildOutgoingIndividualItemCard(String itemName, int totalQuantity, int processedQuantity, bool isComplete) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: isComplete 
+              ? const Color(0xFF4DB6AC).withValues(alpha: 0.5)
+              : const Color(0xFF4DB6AC).withValues(alpha: 0.3),
+          width: 1.5,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Header with item info
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF4DB6AC).withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const Icon(
+                    Icons.qr_code_scanner,
+                    color: Color(0xFF4DB6AC),
+                    size: 24,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        itemName,
+                        style: GoogleFonts.roboto(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF0D47A1),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Individual Tracking',
+                        style: GoogleFonts.roboto(
+                          fontSize: 12,
+                          color: Colors.grey.shade600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: isComplete
+                        ? const Color(0xFF4DB6AC).withValues(alpha: 0.1)
+                        : const Color(0xFFFFA726).withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '$processedQuantity/$totalQuantity',
+                    style: GoogleFonts.roboto(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: isComplete
+                          ? const Color(0xFF4DB6AC)
+                          : const Color(0xFFFFA726),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            
+            const SizedBox(height: 16),
+            
+            // Action Buttons Row
+            Row(
+              children: [
+                // Scan QR Item Button
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: _isUpdating || isComplete 
+                        ? null 
+                        : () => _startOutgoingItemScanning(itemName),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: isComplete 
+                          ? Colors.grey[400]
+                          : const Color(0xFF4DB6AC),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    icon: Icon(
+                      isComplete 
+                          ? Icons.check_circle 
+                          : Icons.qr_code_scanner,
+                      size: 18,
+                    ),
+                    label: Text(
+                      isComplete ? 'Complete' : 'Scan QR Item',
+                      style: GoogleFonts.roboto(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+                
+                const SizedBox(width: 12),
+                
+                // Add Manually Button
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _isUpdating || isComplete 
+                        ? null 
+                        : () => _addOutgoingManualItemForSpecificItem(itemName),
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(
+                        color: isComplete 
+                            ? Colors.grey[400]!
+                            : const Color(0xFF4DB6AC)
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    icon: Icon(
+                      Icons.add,
+                      size: 18, 
+                      color: isComplete 
+                          ? Colors.grey[400]
+                          : const Color(0xFF4DB6AC)
+                    ),
+                    label: Text(
+                      'Add Manually',
+                      style: GoogleFonts.roboto(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: isComplete 
+                            ? Colors.grey[400]
+                            : const Color(0xFF4DB6AC),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            
+            // Progress Bar
+            const SizedBox(height: 16),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Selection Progress',
+                        style: GoogleFonts.roboto(
+                          fontSize: 12,
+                          color: Colors.grey[600],
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      Text(
+                        '$processedQuantity/$totalQuantity selected',
+                        style: GoogleFonts.roboto(
+                          fontSize: 12,
+                          color: Colors.grey[600],
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: LinearProgressIndicator(
+                      value: totalQuantity > 0 
+                          ? processedQuantity / totalQuantity 
+                          : 0.0,
+                      backgroundColor: Colors.grey[200],
+                      valueColor: AlwaysStoppedAnimation<Color>(
+                        isComplete ? const Color(0xFF4DB6AC) : const Color(0xFFFFA726)
+                      ),
+                      minHeight: 6,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            
+            // Individual Item Status List (show if there are processed items)
+            if (processedQuantity > 0) ...[
+              const SizedBox(height: 16),
+              Container(
+                width: double.infinity,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.list_alt,
+                          size: 16,
+                          color: Colors.grey[600],
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Selected Items',
+                          style: GoogleFonts.roboto(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.grey[700],
+                          ),
+                        ),
+                        const Spacer(),
+                        Text(
+                          '$processedQuantity items',
+                          style: GoogleFonts.roboto(
+                            fontSize: 12,
+                            color: Colors.grey[600],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    // Display each selected item
+                    ..._getSelectedItemsForOutgoing(itemName).map((shipmentItem) => 
+                      _buildOutgoingIndividualItemTile(shipmentItem)
+                    ).toList(),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  // Get selected items for outgoing shipment for a specific item name
+  List<ShipmentItem> _getSelectedItemsForOutgoing(String itemName) {
+    // For outgoing shipments, return items that have been selected from inventory
+    return _shipmentItems.where((item) => 
+      (item.qrCode != null || item.serialNumber != null) && 
+      (item.status == 'selected')
+    ).toList();
+  }
+
+  // Build individual item tile for outgoing shipments
+  Widget _buildOutgoingIndividualItemTile(ShipmentItem item) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFFE0E0E0)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.03),
+            blurRadius: 2,
+            offset: const Offset(0, 1),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          // Remove Button (trash icon)
+          GestureDetector(
+            onTap: () => _removeShipmentItem(item),
+            child: Container(
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFA726).withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: const Color(0xFFFFA726).withValues(alpha: 0.3),
+                ),
+              ),
+              child: const Icon(
+                Icons.delete_outline,
+                color: Color(0xFFFFA726),
+                size: 16,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          
+          // Item Information
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Show QR code info for individual items
+                if (item.qrCode != null) ...[
+                  Row(
+                    children: [
+                      Icon(Icons.qr_code, size: 14, color: Colors.grey.shade600),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          'QR: ${item.qrCode}',
+                          style: GoogleFonts.roboto(
+                            fontSize: 12,
+                            color: Colors.grey.shade700,
+                            fontWeight: FontWeight.w500,
+                          ),
+                          softWrap: true,
+                        ),
+                      ),
+                    ],
+                  ),
+                ] else ...[
+                  Text(
+                    'Selected item',
+                    style: GoogleFonts.roboto(
+                      fontSize: 12,
+                      color: Colors.grey.shade600,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // Show bulk select dialog for outgoing shipments
+  void _showBulkSelectDialogForOutgoing(String itemName) {
+    final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+    final currentQuantity = currentProgress['processedQuantity'] as int;
+    final itemData = _actualShipmentItems.firstWhere(
+      (item) => item['itemName'] == itemName,
+      orElse: () => {'quantity': 1},
+    );
+    final totalQuantity = itemData['quantity'] as int;
+    final remainingQuantity = totalQuantity - currentQuantity;
+    
+    if (remainingQuantity <= 0) return;
+    
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        int selectQuantity = remainingQuantity.clamp(1, remainingQuantity);
+        return StatefulBuilder(
+          builder: (context, setState) {
+            return AlertDialog(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              title: Row(
+                children: [
+                  Icon(
+                    Icons.add_box,
+                    color: const Color(0xFF4DB6AC),
+                    size: 24,
+                  ),
+                  const SizedBox(width: 12),
+                  Text(
+                    'Bulk Select $itemName',
+                    style: GoogleFonts.roboto(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
+                      color: const Color(0xFF0D47A1),
+                    ),
+                  ),
+                ],
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'How many items would you like to select from inventory?',
+                    style: GoogleFonts.roboto(
+                      fontSize: 14,
+                      color: Colors.grey[600],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Text(
+                        'Quantity:',
+                        style: GoogleFonts.roboto(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Slider(
+                          value: selectQuantity.toDouble(),
+                          min: 1,
+                          max: remainingQuantity.toDouble(),
+                          divisions: remainingQuantity - 1,
+                          label: selectQuantity.toString(),
+                          onChanged: (value) {
+                            setState(() {
+                              selectQuantity = value.round();
+                            });
+                          },
+                        ),
+                      ),
+                      Text(
+                        '$selectQuantity',
+                        style: GoogleFonts.roboto(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF4DB6AC),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: Text(
+                    'Cancel',
+                    style: GoogleFonts.roboto(
+                      color: Colors.grey[600],
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                ElevatedButton(
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    _performBulkSelectForOutgoing(itemName, selectQuantity);
+                  },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF4DB6AC),
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  child: Text(
+                    'Select',
+                    style: GoogleFonts.roboto(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  // Perform bulk select for outgoing shipments
+  void _performBulkSelectForOutgoing(String itemName, int selectQuantity) {
+    setState(() {
+      final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+      final currentQuantity = currentProgress['processedQuantity'] as int;
+      final itemData = _actualShipmentItems.firstWhere(
+        (item) => item['itemName'] == itemName,
+        orElse: () => {'quantity': 1},
+      );
+      final totalQuantity = itemData['quantity'] as int;
+      final newQuantity = (currentQuantity + selectQuantity).clamp(0, totalQuantity);
+      
+      _processingProgress[itemName] = {
+        'processedQuantity': newQuantity,
+        'isComplete': newQuantity >= totalQuantity,
+      };
+    });
+    
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Selected $selectQuantity $itemName from inventory'),
+        backgroundColor: const Color(0xFF4DB6AC),
+      ),
+    );
+  }
+
+  // Remove single bulk item for outgoing shipments
+  void _removeBulkItemForOutgoing(String itemName) {
+    setState(() {
+      final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+      final currentQuantity = currentProgress['processedQuantity'] as int;
+      final itemData = _actualShipmentItems.firstWhere(
+        (item) => item['itemName'] == itemName,
+        orElse: () => {'quantity': 1},
+      );
+      final totalQuantity = itemData['quantity'] as int;
+      final newQuantity = (currentQuantity - 1).clamp(0, totalQuantity);
+      
+      _processingProgress[itemName] = {
+        'processedQuantity': newQuantity,
+        'isComplete': newQuantity >= totalQuantity,
+      };
+    });
+  }
+
+  // Show bulk remove dialog for outgoing shipments
+  void _showBulkRemoveDialogForOutgoing(String itemName) {
+    final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+    final currentQuantity = currentProgress['processedQuantity'] as int;
+    
+    if (currentQuantity <= 0) return;
+    
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        int removeQuantity = 1;
+        return StatefulBuilder(
+          builder: (context, setState) {
+            return AlertDialog(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              title: Row(
+                children: [
+                  Icon(
+                    Icons.remove_circle_outline,
+                    color: const Color(0xFFE53935),
+                    size: 24,
+                  ),
+                  const SizedBox(width: 12),
+                  Text(
+                    'Remove $itemName',
+                    style: GoogleFonts.roboto(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
+                      color: const Color(0xFF0D47A1),
+                    ),
+                  ),
+                ],
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'How many items would you like to remove from the selection?',
+                    style: GoogleFonts.roboto(
+                      fontSize: 14,
+                      color: Colors.grey[600],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Text(
+                        'Quantity:',
+                        style: GoogleFonts.roboto(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Slider(
+                          value: removeQuantity.toDouble(),
+                          min: 1,
+                          max: currentQuantity.toDouble(),
+                          divisions: currentQuantity - 1,
+                          label: removeQuantity.toString(),
+                          onChanged: (value) {
+                            setState(() {
+                              removeQuantity = value.round();
+                            });
+                          },
+                        ),
+                      ),
+                      Text(
+                        '$removeQuantity',
+                        style: GoogleFonts.roboto(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF4DB6AC),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: Text(
+                    'Cancel',
+                    style: GoogleFonts.roboto(
+                      color: Colors.grey[600],
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                ElevatedButton(
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    _performBulkRemoveForOutgoing(itemName, removeQuantity);
+                  },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFE53935),
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  child: Text(
+                    'Remove',
+                    style: GoogleFonts.roboto(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  // Perform bulk remove for outgoing shipments
+  void _performBulkRemoveForOutgoing(String itemName, int removeQuantity) {
+    setState(() {
+      final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+      final currentQuantity = currentProgress['processedQuantity'] as int;
+      final itemData = _actualShipmentItems.firstWhere(
+        (item) => item['itemName'] == itemName,
+        orElse: () => {'quantity': 1},
+      );
+      final totalQuantity = itemData['quantity'] as int;
+      final newQuantity = (currentQuantity - removeQuantity).clamp(0, totalQuantity);
+      
+      _processingProgress[itemName] = {
+        'processedQuantity': newQuantity,
+        'isComplete': newQuantity >= totalQuantity,
+      };
+    });
+  }
+
+  // Select bulk items from inventory for outgoing shipments
+  void _selectBulkItemsFromInventory(String itemName, int quantityNeeded) async {
+    // TODO: Implement proper bulk item selection logic
+    // This would typically open a dialog to let user specify how many items to select
+    
+    setState(() {
+      final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+      final currentQuantity = currentProgress['processedQuantity'] as int;
+      final itemData = _actualShipmentItems.firstWhere(
+        (item) => item['itemName'] == itemName,
+        orElse: () => {'quantity': 1},
+      );
+      final totalQuantity = itemData['quantity'] as int;
+      final newQuantity = (currentQuantity + quantityNeeded).clamp(0, totalQuantity);
+      
+      _processingProgress[itemName] = {
+        'processedQuantity': newQuantity,
+        'isComplete': newQuantity >= totalQuantity,
+      };
+    });
+    
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Selected $quantityNeeded $itemName from inventory'),
+        backgroundColor: const Color(0xFF4DB6AC),
+      ),
+    );
+  }
+
+  // Add single bulk item for a specific item (outgoing version)
+  void _addBulkItemForSpecificItemOutgoing(String itemName) async {
+    final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+    final processedQuantity = currentProgress['processedQuantity'] as int;
+    
+    // Find total quantity for this item
+    final itemData = _actualShipmentItems.firstWhere(
+      (item) => item['itemName'] == itemName,
+      orElse: () => {'quantity': 1},
+    );
+    final totalQuantity = itemData['quantity'] as int;
+    
+    if (processedQuantity >= totalQuantity) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('All $itemName items have been processed!'),
+          backgroundColor: const Color(0xFF4DB6AC),
+        ),
+      );
+      return;
+    }
+    
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: Text(
+            'Add Item',
+            style: GoogleFonts.roboto(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          content: Text(
+            'Add one item for $itemName?',
+            style: GoogleFonts.roboto(
+              fontSize: 14,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: Text(
+                'Cancel',
+                style: GoogleFonts.roboto(
+                  color: Colors.grey[600],
+                ),
+              ),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF4DB6AC),
+                foregroundColor: Colors.white,
+              ),
+              child: Text(
+                'Add',
+                style: GoogleFonts.roboto(),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+    
+    if (confirmed == true) {
+      setState(() {
+        _isUpdating = true;
+        final newProcessedQuantity = (processedQuantity + 1).clamp(0, totalQuantity);
+        
+        _processingProgress[itemName] = {
+          'processedQuantity': newProcessedQuantity,
+          'isComplete': newProcessedQuantity >= totalQuantity,
+        };
+        
+        // Also update the global bulk counter for compatibility
+        _bulkProcessedQuantity = _processingProgress.values
+            .fold(0, (sum, progress) => sum + (progress['processedQuantity'] as int));
+        
+        _isUpdating = false;
+      });
+    }
+  }
+
+  // Show bulk add dialog for a specific item (outgoing version)
+  void _showBulkAddDialogForSpecificItemOutgoing(String itemName) async {
+    final TextEditingController quantityController = TextEditingController();
+    final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
+    final processedQuantity = currentProgress['processedQuantity'] as int;
+    
+    // Find total quantity for this item
+    final itemData = _actualShipmentItems.firstWhere(
+      (item) => item['itemName'] == itemName,
+      orElse: () => {'quantity': 1},
+    );
+    final totalQuantity = itemData['quantity'] as int;
+    final remainingItems = totalQuantity - processedQuantity;
+    
+    if (remainingItems <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('All $itemName items have been processed!'),
+          backgroundColor: const Color(0xFF4DB6AC),
+        ),
+      );
+      return;
+    }
+    
+    final result = await showDialog<int>(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: Text(
+            'Add Multiple Items',
+            style: GoogleFonts.roboto(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'How many $itemName items would you like to add?',
+                style: GoogleFonts.roboto(fontSize: 14),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Remaining: $remainingItems items',
+                style: GoogleFonts.roboto(
+                  fontSize: 12,
+                  color: Colors.grey[600],
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: quantityController,
+                keyboardType: TextInputType.number,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: 'Quantity',
+                  hintText: 'Enter quantity (1-$remainingItems)',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: const BorderSide(
+                      color: Color(0xFF4DB6AC),
+                      width: 2,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(null),
+              child: Text('Cancel', style: GoogleFonts.roboto(color: Colors.grey[600])),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                final quantityText = quantityController.text.trim();
+                if (quantityText.isEmpty) {
+                  Navigator.of(context).pop(1); // Default to 1
+                  return;
+                }
+                
+                final quantity = int.tryParse(quantityText);
+                if (quantity == null || quantity <= 0) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Please enter a valid quantity'),
+                      backgroundColor: Color(0xFFFFA726),
+                    ),
+                  );
+                  return;
+                }
+                
+                if (quantity > remainingItems) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Cannot add more than $remainingItems items'),
+                      backgroundColor: const Color(0xFFFFA726),
+                    ),
+                  );
+                  return;
+                }
+                
+                Navigator.of(context).pop(quantity);
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF4DB6AC),
+                foregroundColor: Colors.white,
+              ),
+              child: Text('Add Items', style: GoogleFonts.roboto()),
+            ),
+          ],
+        );
+      },
+    );
+    
+    if (result != null && result > 0) {
+      setState(() {
+        _isUpdating = true;
+        // Update progress for this specific item
+        final newProcessedQuantity = (processedQuantity + result).clamp(0, totalQuantity);
+        
+        _processingProgress[itemName] = {
+          'processedQuantity': newProcessedQuantity,
+          'isComplete': newProcessedQuantity >= totalQuantity,
+        };
+        
+        // Also update the global bulk counter for compatibility
+        _bulkProcessedQuantity = _processingProgress.values
+            .fold(0, (sum, progress) => sum + (progress['processedQuantity'] as int));
+        
+        _isUpdating = false;
+      });
+    }
   }
 }

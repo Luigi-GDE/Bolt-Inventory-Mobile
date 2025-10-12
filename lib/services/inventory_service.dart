@@ -315,6 +315,35 @@ class InventoryService {
     }
   }
 
+  /// Get inventory items by their names to check tracking types
+  Future<List<InventoryItem>> getInventoryItemsByNames(List<String> itemNames) async {
+    try {
+      if (itemNames.isEmpty) return [];
+      
+      final response = await _client
+          .from('inventory')
+          .select('''
+            *,
+            suppliers(name),
+            locations(name)
+          ''')
+          .inFilter('item_name', itemNames);
+      
+      return (response as List).map((item) {
+        final supplierName = item['suppliers']?['name'] as String?;
+        final locationName = item['locations']?['name'] as String?;
+        
+        return InventoryItem.fromJson({
+          ...item,
+          'supplier_name': supplierName,
+          'location_name': locationName,
+        });
+      }).toList();
+    } catch (e) {
+      throw Exception('Failed to fetch inventory items by names: $e');
+    }
+  }
+
   // Legacy method for backward compatibility
   Future<List<InventoryItem>> getInventoryItems() async {
     return getAllInventoryItems();
