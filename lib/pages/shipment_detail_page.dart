@@ -727,6 +727,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
   }
 
   // Navigate to manual selection via individual items page
+  // ignore: unused_element
   Future<void> _navigateToManualSelection() async {
     if (_currentShipment.inventoryId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -779,6 +780,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
   }
 
   // Navigate to the existing QR scanner for incoming items
+  // ignore: unused_element
   Future<void> _startIncomingItemScanning() async {
     if (_currentShipment.inventoryId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1058,6 +1060,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
   }
 
   // Add manual item for incoming shipments
+  // ignore: unused_element
   void _addIncomingManualItem() {
     if (_shipmentItems.length >= _currentShipment.quantity) {
       _showShipmentFullDialog();
@@ -1133,43 +1136,66 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
 
   // Perform the actual manual item addition
   void _performManualItemAdd() async {
-    // Generate completely unique QR code with varied prefix
+    // Generate unique QR code with varied prefix
     final timestamp = DateTime.now().millisecondsSinceEpoch;
-    final randomComponent = DateTime.now().microsecondsSinceEpoch % 1000000; // Use full microseconds
+    final randomComponent = DateTime.now().microsecondsSinceEpoch % 1000000;
     final itemCount = _shipmentItems.length;
-    final shipmentPrefix = _currentShipment.id.substring(0, 8); // Use part of shipment ID for variation
+    final shipmentPrefix = _currentShipment.id.substring(0, 8);
     final qrCode = '$shipmentPrefix-$timestamp-$randomComponent-$itemCount';
+    
+    // Generate proper serial number using the new service
+    final inventoryDetailService = InventoryItemDetailService();
+    final serialNumber = inventoryDetailService.generateSerialNumber();
     
     final shipmentItem = ShipmentItem(
       id: DateTime.now().millisecondsSinceEpoch.toString(),
       shipmentId: _currentShipment.id,
-      inventoryItemId: '$timestamp-$randomComponent', // Use timestamp-random as inventory item ID
+      inventoryItemId: '$timestamp-$randomComponent',
       qrCode: qrCode,
-      barcode: null, // Remove barcode since it's not in the new schema
-      serialNumber: null, // Let database auto-generate if needed
+      barcode: null,
+      serialNumber: serialNumber, // Now properly generated
       status: 'manual',
       scannedAt: DateTime.now(),
       manuallyAdded: true,
     );
     
-    // For incoming shipments, save to database immediately
+    // For incoming shipments, save to database immediately using proper service
     if (_currentShipment.type == 'incoming') {
       try {
-        await SupabaseConfig.client
-            .from('inventory_items')
-            .insert({
-              'inventory_id': _currentShipment.inventoryId,
-              'serial_number': shipmentItem.serialNumber,
-              'qr_code': shipmentItem.qrCode,
-              'status': 'in_stock',
-              'created_at': DateTime.now().toIso8601String(),
-            });
+        final inventoryId = _currentShipment.inventoryId;
+        if (inventoryId == null) {
+          throw Exception('Shipment must have an inventory ID for incoming items');
+        }
+        
+        final inventoryDetailService = InventoryItemDetailService();
+        final createdItem = await inventoryDetailService.createItem(
+          inventoryId: inventoryId,
+          serialNumber: shipmentItem.serialNumber,
+          qrCode: null, // Let service generate proper QR code
+          status: ItemStatus.inStock,
+        );
+        
+        // Update the shipment item with the properly generated QR code
+        final itemIndex = _shipmentItems.length - 1; // Last added item
+        if (itemIndex >= 0) {
+          _shipmentItems[itemIndex] = ShipmentItem(
+            id: shipmentItem.id,
+            shipmentId: shipmentItem.shipmentId,
+            inventoryItemId: createdItem.id,
+            qrCode: createdItem.qrCode, // Use properly generated QR code
+            barcode: shipmentItem.barcode,
+            serialNumber: createdItem.serialNumber,
+            status: shipmentItem.status,
+            scannedAt: shipmentItem.scannedAt,
+            manuallyAdded: shipmentItem.manuallyAdded,
+          );
+        }
       } catch (e) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text('Failed to save item to database: $e'),
-              backgroundColor: Color(0xFFFFA726),
+              backgroundColor: const Color(0xFFFFA726),
             ),
           );
         }
@@ -1183,6 +1209,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
   }
 
   // Navigate to the existing QR scanner for outgoing items
+  // ignore: unused_element
   Future<void> _navigateToScanner() async {
     try {
       // Navigate to the main QR scanner screen in shipment mode
@@ -1465,6 +1492,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
   }
 
   // Show confirmation dialog to remove an item from the shipment
+  // ignore: unused_element
   void _showRemoveItemDialog(int itemIndex) {
     final item = _shipmentItems[itemIndex];
     
@@ -1976,6 +2004,13 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
     final processedQuantity = progress['processedQuantity'] as int;
     if (processedQuantity <= 0) return;
 
+    // Check if this shipment is already complete to prevent double processing
+    if (_currentShipment.status == 'complete') {
+      // If the shipment is already marked as complete, don't update inventory again
+      // This prevents double-adding inventory when re-completing an already complete shipment
+      return;
+    }
+
     // Find the inventory item for this item name
     final inventoryItems = await _inventoryService.getInventoryItems();
     final inventoryItem = inventoryItems.firstWhere(
@@ -2034,30 +2069,24 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
           .select()
           .single();
 
-      // 2. Create corresponding inventory_items entry
-      final inventoryItemData = {
-        'inventory_id': inventoryItem.id,
-        'serial_number': shipmentItem.serialNumber,
-        'qr_code': shipmentItem.qrCode,
-        'status': 'in_stock',
-        'created_at': DateTime.now().toIso8601String(),
-      };
+      // 2. Create corresponding inventory_items entry using the new service
+      final inventoryDetailService = InventoryItemDetailService();
+      final createdItem = await inventoryDetailService.createItem(
+        inventoryId: inventoryItem.id,
+        serialNumber: shipmentItem.serialNumber,
+        qrCode: null, // Let the service generate proper QR code format
+        status: ItemStatus.inStock,
+      );
 
-      final inventoryItemResponse = await SupabaseConfig.client
-          .from('inventory_items')
-          .insert(inventoryItemData)
-          .select()
-          .single();
-
-      // 3. Update the local shipment item with the database ID
+      // 3. Update the local shipment item with the database ID and proper QR code
       final index = _shipmentItems.indexOf(shipmentItem);
       if (index != -1) {
         _shipmentItems[index] = ShipmentItem(
           id: shipmentItemResponse['id'] as String,
           shipmentId: shipmentItem.shipmentId,
-          inventoryItemId: inventoryItemResponse['id'] as String,
-          qrCode: shipmentItem.qrCode,
-          serialNumber: shipmentItem.serialNumber,
+          inventoryItemId: createdItem.id,
+          qrCode: createdItem.qrCode, // Use the properly generated QR code
+          serialNumber: createdItem.serialNumber,
           status: 'processed',
           scannedAt: shipmentItem.scannedAt,
           manuallyAdded: shipmentItem.manuallyAdded,
@@ -2225,7 +2254,16 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
       orElse: () => throw Exception('Inventory item not found for $itemName'),
     );
 
-    // Save each individual item to database
+    // First, remove any existing placeholder records for this shipment and item
+    await SupabaseConfig.client
+        .from('shipment_items')
+        .delete()
+        .eq('shipment_id', _currentShipment.id)
+        .eq('item_name', itemName)
+        .isFilter('serial_number', null)
+        .isFilter('qr_code', null);
+
+    // Now create new records with the actual data
     for (final shipmentItem in itemsForThisType) {
       // Create shipment_items entry with QR code
       final shipmentItemData = {
@@ -2268,6 +2306,13 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
     final processedQuantity = progress['processedQuantity'] as int;
     if (processedQuantity <= 0) return;
 
+    // Check if this shipment is already complete to prevent double processing
+    if (_currentShipment.status == 'complete') {
+      // If the shipment is already marked as complete, don't update inventory again
+      // This prevents double-subtracting inventory when re-completing an already complete shipment
+      return;
+    }
+
     // Find the inventory item for this item name
     final inventoryItems = await _inventoryService.getInventoryItems();
     final inventoryItem = inventoryItems.firstWhere(
@@ -2283,7 +2328,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
     );
   }
 
-  // Process individual item completion for outgoing shipments - only remove from inventory
+  // Process individual item completion for outgoing shipments - delete from inventory
   Future<void> _processOutgoingIndividualItemCompletion(String itemName, int totalQuantity) async {
     // Get all selected shipment items for this item type
     final itemsForThisType = _shipmentItems.where((item) => 
@@ -2293,13 +2338,14 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
 
     if (itemsForThisType.isEmpty) return;
 
-    // Update inventory items status to 'shipped' and remove from inventory
+    // For outgoing individual items, delete them from inventory_items table
+    // since they are physically leaving the inventory
     for (final shipmentItem in itemsForThisType) {
       if (shipmentItem.qrCode != null) {
-        // Update inventory_items status to 'shipped' (removes from available inventory)
+        // Delete the individual item from inventory_items table
         await SupabaseConfig.client
             .from('inventory_items')
-            .update({'status': 'shipped'})
+            .delete()
             .eq('qr_code', shipmentItem.qrCode!);
       }
       
@@ -2316,9 +2362,16 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
         );
       }
     }
+
+    // Note: For individual items (per_item tracking), we don't need to manually
+    // update the main inventory quantity because the system automatically
+    // calculates the quantity based on the number of inventory_items records.
+    // Since we've already deleted the individual records above, the main
+    // inventory count will be automatically updated when queried.
   }
 
   // Create outgoing shipment item and update inventory item status to shipped
+  // ignore: unused_element
   Future<void> _createOutgoingShipmentItemInDatabase(ShipmentItem shipmentItem, InventoryItem inventoryItem, String itemName) async {
     try {
       // 1. First create the shipment_items entry
@@ -2339,11 +2392,11 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
           .select()
           .single();
 
-      // 2. Update corresponding inventory_items status to 'shipped'
+      // 2. Delete corresponding inventory_items (they're leaving the inventory)
       if (shipmentItem.qrCode != null) {
         await SupabaseConfig.client
             .from('inventory_items')
-            .update({'status': 'shipped'})
+            .delete()
             .eq('qr_code', shipmentItem.qrCode!);
       }
 
@@ -2480,6 +2533,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
   }
 
   // Simple bulk add method with confirmation
+  // ignore: unused_element
   void _addBulkItem() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -2532,6 +2586,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
   }
 
   // Bulk remove method with confirmation
+  // ignore: unused_element
   void _removeBulkItem() async {
     if (_bulkProcessedQuantity <= 0) return;
     
@@ -2586,6 +2641,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
   }
 
   // Bulk add multiple items method
+  // ignore: unused_element
   void _showBulkAddDialog() async {
     final TextEditingController quantityController = TextEditingController();
     final int remainingItems = _currentShipment.quantity - _bulkProcessedQuantity;
@@ -2722,6 +2778,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
     }
   }
 
+  // ignore: unused_element
   void _showBulkRemoveDialog() async {
     final TextEditingController quantityController = TextEditingController();
     final int currentItems = _bulkProcessedQuantity;
@@ -2849,13 +2906,15 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
           _bulkProcessedQuantity = (_bulkProcessedQuantity - result).clamp(0, _currentShipment.quantity);
         });
 
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Removed $result item${result > 1 ? 's' : ''} from shipment'),
-            backgroundColor: const Color(0xFF4DB6AC),
-            duration: const Duration(seconds: 2),
-          ),
-        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Removed $result item${result > 1 ? 's' : ''} from shipment'),
+              backgroundColor: const Color(0xFF4DB6AC),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        }
       } catch (e) {
         debugPrint('Error removing bulk items: $e');
         if (mounted) {
@@ -3309,13 +3368,15 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
           _isUpdating = false;
         });
 
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Removed $result item${result > 1 ? 's' : ''} from $itemName'),
-            backgroundColor: const Color(0xFF4DB6AC),
-            duration: const Duration(seconds: 2),
-          ),
-        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Removed $result item${result > 1 ? 's' : ''} from $itemName'),
+              backgroundColor: const Color(0xFF4DB6AC),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        }
       } catch (e) {
         setState(() {
           _isUpdating = false;
@@ -3439,20 +3500,24 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
             debugPrint('  QR: ${item['qr_code']}, Status: ${item['status']}, InventoryID: ${item['inventory_id']}');
           }
           
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('QR code "$scannedCode" not found in any inventory items. Check debug console for available QR codes.'),
-              backgroundColor: const Color(0xFFFFA726),
-            ),
-          );
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('QR code "$scannedCode" not found in any inventory items. Check debug console for available QR codes.'),
+                backgroundColor: const Color(0xFFFFA726),
+              ),
+            );
+          }
         } else {
           final status = anyQrMatch['status'] ?? 'unknown';
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('QR code found but status is "$status" (need "in_stock")'),
-              backgroundColor: const Color(0xFFFFA726),
-            ),
-          );
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('QR code found but status is "$status" (need "in_stock")'),
+                backgroundColor: const Color(0xFFFFA726),
+              ),
+            );
+          }
         }
         return;
       }
@@ -3460,12 +3525,14 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
       // Get the inventory item this QR code belongs to
       final inventoryData = qrCodeResponse['inventory'];
       if (inventoryData == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('QR code found but no inventory item associated'),
-            backgroundColor: const Color(0xFFFFA726),
-          ),
-        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('QR code found but no inventory item associated'),
+              backgroundColor: const Color(0xFFFFA726),
+            ),
+          );
+        }
         return;
       }
 
@@ -3473,12 +3540,35 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
       
       // Check if this item name matches what the shipment expects
       if (scannedItemName != itemName) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Scanned item "$scannedItemName" does not match expected item "$itemName"'),
-            backgroundColor: const Color(0xFFFFA726),
-          ),
-        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Scanned item "$scannedItemName" does not match expected item "$itemName"'),
+              backgroundColor: const Color(0xFFFFA726),
+            ),
+          );
+        }
+        return;
+      }
+
+      // Check for duplicates - item already added to this shipment
+      final isDuplicate = _shipmentItems.any((item) => 
+        item.qrCode != null && item.qrCode == scannedCode
+      );
+
+      if (isDuplicate) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'This item has already been scanned for this shipment',
+                style: GoogleFonts.roboto(color: Colors.white),
+              ),
+              backgroundColor: Colors.orange,
+              duration: const Duration(seconds: 3),
+            ),
+          );
+        }
         return;
       }
 
@@ -3657,23 +3747,25 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
       );
       
       // Navigate to individual items selection page
-      final selectedItemId = await Navigator.push<String>(
-        context,
-        MaterialPageRoute(
-          builder: (context) => individual_pages.IndividualItemsPage(
-            inventoryItem: inventoryItem,
-            isSelectionMode: true,
-            alreadySelectedItems: _shipmentItems
-                .where((item) => item.qrCode != null || item.serialNumber != null)
-                .map((item) => item.serialNumber ?? item.qrCode ?? '')
+      if (mounted) {
+        final selectedItemId = await Navigator.push<String>(
+          context,
+          MaterialPageRoute(
+            builder: (context) => individual_pages.IndividualItemsPage(
+              inventoryItem: inventoryItem,
+              isSelectionMode: true,
+              alreadySelectedItems: _shipmentItems
+                  .where((item) => item.qrCode != null || item.serialNumber != null)
+                  .map((item) => item.serialNumber ?? item.qrCode ?? '')
                 .where((code) => code.isNotEmpty)
                 .toList(),
           ),
         ),
       );
       
-      if (selectedItemId != null) {
-        _addSelectedIndividualItem(selectedItemId, itemName);
+        if (selectedItemId != null) {
+          _addSelectedIndividualItem(selectedItemId, itemName);
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -3694,25 +3786,30 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
     });
 
     try {
-      // Find the inventory item for this item name to get the inventory ID
+      // Find the inventory item for this item name to validate it exists
       final inventoryItems = await _inventoryService.getInventoryItems();
-      final inventoryItem = inventoryItems.firstWhere(
+      final _ = inventoryItems.firstWhere(
         (item) => item.itemName == itemName,
         orElse: () => throw Exception('Inventory item not found for $itemName'),
       );
 
-      // Generate completely unique QR code with varied prefix  
+      // Generate unique QR code with varied prefix  
       final timestamp = DateTime.now().millisecondsSinceEpoch;
       final randomComponent = DateTime.now().microsecondsSinceEpoch % 1000000;
       final sequence = _shipmentItems.length + 1;
       final shipmentPrefix = _currentShipment.id.substring(0, 8);
       final newQRCode = '$shipmentPrefix-$timestamp-$randomComponent-$sequence';
       
+      // Generate proper serial number using the new service
+      final inventoryDetailService = InventoryItemDetailService();
+      final serialNumber = inventoryDetailService.generateSerialNumber();
+      
       // Create local ShipmentItem (will be saved to database when shipment is completed)
       final newShipmentItem = ShipmentItem(
         id: 'temp-${DateTime.now().millisecondsSinceEpoch}', // Temporary ID for local state
         shipmentId: _currentShipment.id,
         qrCode: newQRCode,
+        serialNumber: serialNumber, // Add the generated serial number
         status: 'manual',
         manuallyAdded: true,
       );
@@ -3782,6 +3879,32 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
         (item) => item.id == selectedItemId,
         orElse: () => throw Exception('Selected item not found'),
       );
+
+      // Check for duplicates by QR code or serial number
+      final isDuplicate = _shipmentItems.any((item) => 
+        (item.qrCode != null && item.qrCode == selectedItem.qrCode) ||
+        (item.serialNumber != null && item.serialNumber == selectedItem.serialNumber)
+      );
+
+      if (isDuplicate) {
+        setState(() {
+          _isUpdating = false;
+        });
+        
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'This item has already been added to the shipment',
+                style: GoogleFonts.roboto(color: Colors.white),
+              ),
+              backgroundColor: Colors.orange,
+              duration: const Duration(seconds: 3),
+            ),
+          );
+        }
+        return;
+      }
 
       // Create local ShipmentItem (will be saved to database when shipment is completed)
       final newShipmentItem = ShipmentItem(
@@ -4013,14 +4136,14 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
     });
 
     try {
-      // Find the inventory item for this item name to get the inventory ID
+      // Find the inventory item for this item name to validate it exists
       final inventoryItems = await _inventoryService.getInventoryItems();
-      final inventoryItem = inventoryItems.firstWhere(
+      final _ = inventoryItems.firstWhere(
         (item) => item.itemName == itemName,
         orElse: () => throw Exception('Inventory item not found for $itemName'),
       );
 
-      // Generate completely unique QR code with varied prefix
+      // Generate unique QR code with varied prefix
       final timestamp = DateTime.now().millisecondsSinceEpoch;
       final randomComponent = DateTime.now().microsecondsSinceEpoch % 1000000;
       final sequence = _shipmentItems.length + 1;
@@ -4032,7 +4155,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
         id: 'temp-${DateTime.now().millisecondsSinceEpoch}', // Temporary ID for local state
         shipmentId: _currentShipment.id,
         qrCode: newQRCode,
-        serialNumber: originalCode, // Store original code as serial number
+        serialNumber: originalCode, // Store original scanned code as serial number for traceability
         status: 'scanned',
         scannedAt: DateTime.now(),
         manuallyAdded: false,
@@ -6056,6 +6179,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
   }
 
   // Show bulk select dialog for outgoing shipments
+  // ignore: unused_element
   void _showBulkSelectDialogForOutgoing(String itemName) {
     final currentProgress = _processingProgress[itemName] ?? {'processedQuantity': 0, 'isComplete': false};
     final currentQuantity = currentProgress['processedQuantity'] as int;
@@ -6364,6 +6488,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
   }
 
   // Select bulk items from inventory for outgoing shipments
+  // ignore: unused_element
   void _selectBulkItemsFromInventory(String itemName, int quantityNeeded) async {
     // TODO: Implement proper bulk item selection logic
     // This would typically open a dialog to let user specify how many items to select

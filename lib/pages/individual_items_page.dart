@@ -417,20 +417,6 @@ class _IndividualItemsPageState extends State<IndividualItemsPage> {
                   ),
                   const SizedBox(height: 4),
                 ],
-
-                Row(
-                  children: [
-                    Icon(Icons.schedule, size: 14, color: Colors.grey.shade500),
-                    const SizedBox(width: 6),
-                    Text(
-                      'Created: ${_formatDate(item.createdAt)}',
-                      style: GoogleFonts.roboto(
-                        fontSize: 12,
-                        color: Colors.grey.shade600,
-                      ),
-                    ),
-                  ],
-                ),
               ],
             ),
           ),

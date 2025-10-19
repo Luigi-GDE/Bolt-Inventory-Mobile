@@ -44,6 +44,15 @@ class InventoryItemDetail {
     };
   }
 
+  Map<String, dynamic> toInsertJson() {
+    return {
+      'inventory_id': inventoryId,
+      'serial_number': serialNumber,
+      'qr_code': qrCode,
+      'status': status.value,
+    };
+  }
+
   InventoryItemDetail copyWith({
     String? id,
     String? inventoryId,

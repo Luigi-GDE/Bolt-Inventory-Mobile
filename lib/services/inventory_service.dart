@@ -133,6 +133,8 @@ class InventoryService {
     String? searchTerm,
     bool? lowStockOnly,
     String? locationId,
+    String? sortBy,
+    bool? sortAscending,
     int? page,
     int? limit,
   }) async {
@@ -157,8 +159,18 @@ class InventoryService {
 
       // Apply pagination if provided
       if (page != null && limit != null) {
+        // Apply sorting
+        String orderBy = 'created_at';
+        if (sortBy == 'name') {
+          orderBy = 'item_name';
+        } else if (sortBy == 'stock_level') {
+          orderBy = 'quantity';
+        } else if (sortBy == 'created_at') {
+          orderBy = 'created_at';
+        }
+        
         final result = await query
-            .order('created_at', ascending: false)
+            .order(orderBy, ascending: sortAscending ?? false)
             .range(page * limit, (page + 1) * limit - 1);
         
         List<InventoryItem> items = (result as List).map((item) {
@@ -192,7 +204,17 @@ class InventoryService {
         return items;
       }
 
-      final response = await query.order('created_at', ascending: false);
+      // Apply sorting
+      String orderBy = 'created_at';
+      if (sortBy == 'name') {
+        orderBy = 'item_name';
+      } else if (sortBy == 'stock_level') {
+        orderBy = 'quantity';
+      } else if (sortBy == 'created_at') {
+        orderBy = 'created_at';
+      }
+      
+      final response = await query.order(orderBy, ascending: sortAscending ?? false);
       
       List<InventoryItem> items = (response as List).map((item) {
         final locationName = item['locations']?['name'] as String?;
@@ -575,5 +597,190 @@ class InventoryItemDetailService {
     } catch (e) {
       throw Exception('Failed to get items count: $e');
     }
+  }
+
+  // Create a single inventory item with auto-generated serial number and QR code
+  Future<InventoryItemDetail> createItem({
+    required String inventoryId,
+    String? serialNumber,
+    String? qrCode,
+    ItemStatus status = ItemStatus.inStock,
+  }) async {
+    try {
+      // If no serial number provided, generate one
+      String finalSerialNumber = serialNumber ?? _generateSerialNumber();
+      
+      final newItem = InventoryItemDetail(
+        id: '',
+        inventoryId: inventoryId,
+        serialNumber: finalSerialNumber,
+        qrCode: qrCode,
+        status: status,
+        createdAt: DateTime.now(),
+      );
+
+      final response = await _client
+          .from('inventory_items')
+          .insert(newItem.toInsertJson())
+          .select('''
+            *,
+            inventory(item_name, inventory_number)
+          ''')
+          .single();
+      
+      final createdItem = InventoryItemDetail.fromJson(response);
+      
+      // Generate QR code if not provided, using the actual database ID
+      if (qrCode == null) {
+        final generatedQrCode = '$inventoryId:${createdItem.id}';
+        await _client
+            .from('inventory_items')
+            .update({'qr_code': generatedQrCode})
+            .eq('id', createdItem.id);
+        
+        // Return item with updated QR code
+        return createdItem.copyWith(qrCode: generatedQrCode);
+      }
+      
+      return createdItem;
+    } catch (e) {
+      throw Exception('Failed to create inventory item: $e');
+    }
+  }
+
+  // Bulk create items with proper serial number generation (like desktop version)
+  Future<List<InventoryItemDetail>> bulkCreateItems({
+    required String inventoryId,
+    required int quantity,
+    String? serialNumberPrefix,
+    bool generateQrCodes = true,
+    ItemStatus status = ItemStatus.inStock,
+  }) async {
+    try {
+      final items = <Map<String, dynamic>>[];
+      
+      for (int i = 1; i <= quantity; i++) {
+        final serialNumber = serialNumberPrefix != null && serialNumberPrefix.isNotEmpty 
+            ? '$serialNumberPrefix-${i.toString().padLeft(4, '0')}' 
+            : 'ITEM-${DateTime.now().millisecondsSinceEpoch}-${i.toString().padLeft(4, '0')}';
+        
+        items.add({
+          'inventory_id': inventoryId,
+          'serial_number': serialNumber,
+          'qr_code': null, // Will be updated after insertion with actual ID
+          'status': status.value,
+          'created_at': DateTime.now().toIso8601String(),
+        });
+      }
+
+      // Insert items first to get actual IDs
+      final response = await _client
+          .from('inventory_items')
+          .insert(items)
+          .select('''
+            *,
+            inventory(item_name, inventory_number)
+          ''');
+      
+      final createdItems = (response as List).map((item) => InventoryItemDetail.fromJson(item)).toList();
+      
+      // Update QR codes with actual IDs if QR generation is enabled
+      if (generateQrCodes) {
+        final updates = <Future<void>>[];
+        for (final item in createdItems) {
+          final qrCode = '$inventoryId:${item.id}'; // Format: inventory_id:item_id
+          updates.add(
+            _client
+                .from('inventory_items')
+                .update({'qr_code': qrCode})
+                .eq('id', item.id)
+          );
+        }
+        await Future.wait(updates);
+        
+        // Return updated items with QR codes
+        return createdItems.map((item) => InventoryItemDetail(
+          id: item.id,
+          inventoryId: item.inventoryId,
+          serialNumber: item.serialNumber,
+          qrCode: '$inventoryId:${item.id}',
+          status: item.status,
+          createdAt: item.createdAt,
+          itemName: item.itemName,
+          inventoryNumber: item.inventoryNumber,
+        )).toList();
+      }
+      
+      return createdItems;
+    } catch (e) {
+      throw Exception('Failed to bulk create inventory items: $e');
+    }
+  }
+
+  // Update an inventory item
+  Future<InventoryItemDetail> updateItem(InventoryItemDetail item) async {
+    try {
+      final response = await _client
+          .from('inventory_items')
+          .update(item.toJson())
+          .eq('id', item.id)
+          .select('''
+            *,
+            inventory(item_name, inventory_number)
+          ''')
+          .single();
+      
+      return InventoryItemDetail.fromJson(response);
+    } catch (e) {
+      throw Exception('Failed to update inventory item: $e');
+    }
+  }
+
+  // Update item status
+  Future<InventoryItemDetail> updateItemStatus(String id, ItemStatus newStatus) async {
+    try {
+      final response = await _client
+          .from('inventory_items')
+          .update({'status': newStatus.value})
+          .eq('id', id)
+          .select('''
+            *,
+            inventory(item_name, inventory_number)
+          ''')
+          .single();
+      
+      return InventoryItemDetail.fromJson(response);
+    } catch (e) {
+      throw Exception('Failed to update item status: $e');
+    }
+  }
+
+  // Delete an inventory item
+  Future<void> deleteItem(String id) async {
+    try {
+      await _client
+          .from('inventory_items')
+          .delete()
+          .eq('id', id);
+    } catch (e) {
+      throw Exception('Failed to delete inventory item: $e');
+    }
+  }
+
+  // Generate QR code content (same format as desktop)
+  String generateQrCodeContent(InventoryItemDetail item) {
+    return '${item.inventoryId}:${item.id}';
+  }
+
+  // Generate unique serial numbers (public method)
+  String generateSerialNumber() {
+    final timestamp = DateTime.now().millisecondsSinceEpoch;
+    final randomComponent = DateTime.now().microsecondsSinceEpoch % 1000;
+    return 'ITEM-$timestamp-${randomComponent.toString().padLeft(3, '0')}';
+  }
+
+  // Private method to generate unique serial numbers (for internal use)
+  String _generateSerialNumber() {
+    return generateSerialNumber();
   }
 }

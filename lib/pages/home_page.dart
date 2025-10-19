@@ -18,6 +18,8 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   bool _isScannerActive = false;
   bool _isProcessing = false;
   late AnimationController _animationController;
+  String? _lastScannedCode;
+  DateTime? _lastScanTime;
 
   @override
   void initState() {
@@ -37,6 +39,10 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
 
   Future<void> _startScanner() async {
     try {
+      // Reset scan state
+      _lastScannedCode = null;
+      _lastScanTime = null;
+      
       _scannerController = MobileScannerController(
         detectionSpeed: DetectionSpeed.normal,
         facing: CameraFacing.back,
@@ -82,8 +88,18 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     if (barcodes.isNotEmpty && !_isProcessing) {
       final barcode = barcodes.first;
       final code = barcode.rawValue ?? barcode.displayValue;
+      final now = DateTime.now();
       
       if (code != null && code.isNotEmpty) {
+        // Debounce: ignore if same code scanned within 2 seconds
+        if (_lastScannedCode == code && 
+            _lastScanTime != null && 
+            now.difference(_lastScanTime!).inSeconds < 2) {
+          return;
+        }
+        
+        _lastScannedCode = code;
+        _lastScanTime = now;
         // Start processing state and show scanning line
         if (mounted) {
           setState(() {
@@ -104,7 +120,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
               .maybeSingle();
           
           if (locationResponse != null) {
-            // Location QR code found - navigate to Stock Overview
+            // Location QR code found - navigate to Inventory page with location filter
             if (mounted) {
               setState(() {
                 _isProcessing = false;
@@ -115,33 +131,45 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
             _scannerController?.stop();
             
             final location = Location.fromJson(locationResponse);
-            _showLocationDetailsDialog(location);
+            _navigateToInventoryWithLocation(location);
             return;
           }
           
           // If not a location QR code, check for individual items
-          final response = await SupabaseConfig.client
+          final itemResponse = await SupabaseConfig.client
               .from('inventory_items')
               .select('''
                 *,
                 inventory(item_name, inventory_number)
               ''')
-              .or('barcode.eq.$code,qr_code.eq.$code')
-              .single();
+              .or('serial_number.eq.$code,qr_code.eq.$code')
+              .maybeSingle();
           
-          final item = InventoryItemDetail.fromJson(response);
+          if (itemResponse != null) {
+            final item = InventoryItemDetail.fromJson(itemResponse);
+            
+            if (mounted) {
+              setState(() {
+                _isProcessing = false;
+              });
+            }
+            
+            _animationController.stop();
+            _scannerController?.stop();
+            
+            // Individual item found - show details popup
+            _showItemDetailsDialog(item);
+            return;
+          }
           
+          // If we get here, neither location nor item was found
           if (mounted) {
             setState(() {
               _isProcessing = false;
             });
           }
-          
           _animationController.stop();
-          _scannerController?.stop();
-          
-          // Individual item found - show details popup
-          _showItemDetailsDialog(item);
+          _showNotRecognizedDialog(code);
         } catch (e) {
           if (mounted) {
             setState(() {
@@ -149,8 +177,8 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
             });
           }
           _animationController.stop();
-          // Item not found - show not recognized popup
-          _showNotRecognizedDialog(code);
+          // Database error occurred - show error dialog
+          _showErrorDialog('Error scanning QR code: ${e.toString()}');
         }
       }
     }
@@ -163,7 +191,74 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
       });
     }
     _animationController.reset();
-    _scannerController?.start();
+    
+    // Clear the last scanned code to allow scanning the same code again
+    _lastScannedCode = null;
+    _lastScanTime = null;
+    
+    // Add a small delay to prevent immediate re-detection of the same code
+    Future.delayed(const Duration(milliseconds: 500), () {
+      if (mounted && _scannerController != null) {
+        _scannerController?.start();
+      }
+    });
+  }
+
+  void _showErrorDialog(String message) {
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              Icon(Icons.error_outline, color: Colors.red[600], size: 24),
+              const SizedBox(width: 12),
+              Text(
+                'Error',
+                style: GoogleFonts.roboto(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.red[800],
+                ),
+              ),
+            ],
+          ),
+          content: Text(
+            message,
+            style: GoogleFonts.roboto(
+              fontSize: 14,
+              color: Colors.grey[600],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+                _restartScan();
+              },
+              child: Text(
+                'Try Again',
+                style: GoogleFonts.roboto(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(
+                'Close',
+                style: GoogleFonts.roboto(
+                  color: Colors.grey[600],
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   void _showNotRecognizedDialog(String code) {
@@ -402,159 +497,19 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     );
   }
 
-  void _showLocationDetailsDialog(Location location) {
-    showDialog(
-      context: context,
-      builder: (BuildContext context) {
-        return Dialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          child: Container(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Header
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF4DB6AC).withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Icon(
-                        Icons.location_on,
-                        color: const Color(0xFF4DB6AC),
-                        size: 24,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        'Location Found',
-                        style: GoogleFonts.roboto(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w600,
-                          color: const Color(0xFF0D47A1),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 20),
-                
-                // Location details card
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Colors.grey[50],
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.grey[200]!),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        location.name,
-                        style: GoogleFonts.roboto(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                          color: const Color(0xFF0D47A1),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      _buildDetailRow('QR Code', location.qrCode),
-                      const SizedBox(height: 8),
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF4DB6AC).withValues(alpha: 0.1),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          'This QR code represents a location with inventory items tracked by location.',
-                          style: GoogleFonts.roboto(
-                            fontSize: 12,
-                            color: const Color(0xFF0D47A1),
-                            fontStyle: FontStyle.italic,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                
-                const SizedBox(height: 20),
-                
-                // Action buttons
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: () {
-                          Navigator.of(context).pop();
-                          _restartScan();
-                        },
-                        style: OutlinedButton.styleFrom(
-                          side: BorderSide(color: const Color(0xFF4DB6AC)),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                        ),
-                        child: Text(
-                          'Scan Again',
-                          style: GoogleFonts.roboto(
-                            color: const Color(0xFF4DB6AC),
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: ElevatedButton(
-                        onPressed: () {
-                          Navigator.of(context).pop();
-                          _navigateToStockOverview(location);
-                        },
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF4DB6AC),
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                        ),
-                        child: Text(
-                          'View Items',
-                          style: GoogleFonts.roboto(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  void _navigateToStockOverview(Location location) {
-    // Navigate to the inventory page and stay on Stock Overview tab
-    // with location filter applied
+  void _navigateToInventoryWithLocation(Location location) {
+    // Navigate to the inventory page with location filter applied
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(
         builder: (context) => MyHomePage(
-          initialTab: 1, // Start on Inventory tab (Stock Overview)
+          initialTab: 1, // Start on Inventory tab
           highlightedLocation: location,
         ),
       ),
     );
   }
+
+
 
   @override
   Widget build(BuildContext context) {

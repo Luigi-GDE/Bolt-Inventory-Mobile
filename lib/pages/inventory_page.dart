@@ -185,7 +185,10 @@ class _InventoryPageState extends State<InventoryPage> {
 
     try {
       final items = await _service.getFilteredInventoryItems(
-        searchTerm: _searchController.text.trim(),
+        lowStockOnly: _lowStockOnly,
+        locationId: _selectedLocation,
+        sortBy: _stockSortBy,
+        sortAscending: _stockSortAscending,
       );
 
       if (mounted) {
@@ -214,15 +217,21 @@ class _InventoryPageState extends State<InventoryPage> {
 
   void _filterStockItems() {
     final query = _searchController.text.toLowerCase();
-    if (query.isEmpty) {
-      _filteredStockItems = List.from(_stockItems);
-    } else {
-      _filteredStockItems = _stockItems.where((item) {
-        return item.itemName.toLowerCase().contains(query) ||
-            item.inventoryNumber.toLowerCase().contains(query) ||
-            (item.locationName?.toLowerCase().contains(query) ?? false);
-      }).toList();
-    }
+    
+    _filteredStockItems = _stockItems.where((item) {
+      // Search filter (real-time search)
+      bool matchesSearch = query.isEmpty || 
+          item.itemName.toLowerCase().contains(query) ||
+          item.inventoryNumber.toLowerCase().contains(query) ||
+          (item.locationName?.toLowerCase().contains(query) ?? false);
+      
+      // Highlighted location filter (for QR scanner navigation)
+      // This overrides the regular location filter when a location is highlighted from QR scanning
+      bool matchesHighlightedLocation = _highlightedLocation == null || item.locationId == _highlightedLocation!.id;
+      
+      return matchesSearch && matchesHighlightedLocation;
+    }).toList();
+    
     if (mounted) setState(() {});
   }
 
@@ -237,172 +246,30 @@ class _InventoryPageState extends State<InventoryPage> {
     }
   }
 
-  void _showStockFilters() {
-    showModalBottomSheet(
+  void _showStockFilters() async {
+    final result = await showDialog<Map<String, dynamic>>(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) => _buildStockFilterSheet(),
+      builder: (context) => StockFilterDialog(
+        initialLowStockOnly: _lowStockOnly,
+        initialSelectedLocation: _selectedLocation,
+        initialSortBy: _stockSortBy,
+        initialSortAscending: _stockSortAscending,
+        locations: _locations,
+      ),
     );
+    
+    if (result != null) {
+      setState(() {
+        _lowStockOnly = result['lowStockOnly'] ?? false;
+        _selectedLocation = result['selectedLocation'];
+        _stockSortBy = result['sortBy'] ?? 'name';
+        _stockSortAscending = result['sortAscending'] ?? true;
+      });
+      _fetchStockItems(refresh: true);
+    }
   }
 
-  Widget _buildStockFilterSheet() {
-    return Container(
-      height: MediaQuery.of(context).size.height * 0.8,
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.only(
-          topLeft: Radius.circular(20),
-          topRight: Radius.circular(20),
-        ),
-      ),
-      child: Column(
-        children: [
-          // Handle bar
-          Container(
-            width: 40,
-            height: 4,
-            margin: const EdgeInsets.symmetric(vertical: 12),
-            decoration: BoxDecoration(
-              color: Colors.grey.shade300,
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
-          // Header
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                Text(
-                  'Filter Stock Overview',
-                  style: GoogleFonts.roboto(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const Spacer(),
-                TextButton(
-                  onPressed: () {
-                    setState(() {
-                      _selectedLocation = null;
-                      _lowStockOnly = false;
-                      _stockSortBy = 'name';
-                      _stockSortAscending = true;
-                    });
-                    _fetchStockItems(refresh: true);
-                    Navigator.pop(context);
-                  },
-                  child: const Text('Clear All'),
-                ),
-              ],
-            ),
-          ),
-          const Divider(height: 1),
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                // Low Stock Filter
-                SwitchListTile(
-                  title: const Text('Show only low stock items'),
-                  value: _lowStockOnly,
-                  onChanged: (value) {
-                    setState(() {
-                      _lowStockOnly = value;
-                    });
-                  },
-                ),
-                const SizedBox(height: 16),
-                // Location Filter
-                DropdownButtonFormField<String>(
-                  value: _selectedLocation,
-                  decoration: InputDecoration(
-                    labelText: 'Filter by Location',
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  items: [
-                    const DropdownMenuItem<String>(
-                      value: null,
-                      child: Text('All Locations'),
-                    ),
-                    ..._locations.map((location) => DropdownMenuItem(
-                      value: location.id,
-                      child: Text(location.name),
-                    )),
-                  ],
-                  onChanged: (value) {
-                    setState(() {
-                      _selectedLocation = value;
-                    });
-                  },
-                ),
-                const SizedBox(height: 16),
-                // Sort Options
-                Text(
-                  'Sort By',
-                  style: GoogleFonts.roboto(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                DropdownButtonFormField<String>(
-                  value: _stockSortBy,
-                  decoration: InputDecoration(
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: 'name', child: Text('Item Name')),
-                    DropdownMenuItem(value: 'stock_level', child: Text('Stock Level')),
-                    DropdownMenuItem(value: 'created_at', child: Text('Date Created')),
-                  ],
-                  onChanged: (value) {
-                    setState(() {
-                      _stockSortBy = value!;
-                    });
-                  },
-                ),
-                const SizedBox(height: 8),
-                SwitchListTile(
-                  title: const Text('Ascending Order'),
-                  value: _stockSortAscending,
-                  onChanged: (value) {
-                    setState(() {
-                      _stockSortAscending = value;
-                    });
-                  },
-                ),
-              ],
-            ),
-          ),
-          // Apply Button
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: () {
-                  _fetchStockItems(refresh: true);
-                  Navigator.pop(context);
-                },
-                style: ElevatedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                child: const Text('Apply Filters'),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+
 
   Widget _buildStockItemCard(InventoryItem item, {bool isHighlighted = false}) {
     final bool isPerItemTracking = item.trackingType == 'per_item';
@@ -622,7 +489,7 @@ class _InventoryPageState extends State<InventoryPage> {
                       borderRadius: BorderRadius.circular(12),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withOpacity(0.1),
+                          color: Colors.black.withValues(alpha: 0.1),
                           blurRadius: 4,
                           offset: const Offset(0, 2),
                         ),
@@ -655,14 +522,62 @@ class _InventoryPageState extends State<InventoryPage> {
                     ),
                   ),
                 ),
+                // Location filter chip (shown when location is highlighted from QR scan)
+                if (_highlightedLocation != null) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: Colors.orange.shade100,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: Colors.orange.shade300,
+                        width: 1,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.location_on,
+                          size: 16,
+                          color: Colors.orange.shade700,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          _highlightedLocation!.name,
+                          style: TextStyle(
+                            color: Colors.orange.shade700,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        GestureDetector(
+                          onTap: () {
+                            setState(() {
+                              _highlightedLocation = null;
+                            });
+                            _filterStockItems();
+                          },
+                          child: Icon(
+                            Icons.close,
+                            size: 14,
+                            color: Colors.orange.shade700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(width: 12),
                 // Styled filter button
                 Container(
                   decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.2),
+                    color: Colors.white.withValues(alpha: 0.2),
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                      color: Colors.white.withOpacity(0.3),
+                      color: Colors.white.withValues(alpha: 0.3),
                       width: 1,
                     ),
                   ),
@@ -733,7 +648,7 @@ class _InventoryPageState extends State<InventoryPage> {
                       borderRadius: BorderRadius.circular(12),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withOpacity(0.1),
+                          color: Colors.black.withValues(alpha: 0.1),
                           blurRadius: 4,
                           offset: const Offset(0, 2),
                         ),
@@ -769,10 +684,10 @@ class _InventoryPageState extends State<InventoryPage> {
                 const SizedBox(width: 12),
                 Container(
                   decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.2),
+                    color: Colors.white.withValues(alpha: 0.2),
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                      color: Colors.white.withOpacity(0.3),
+                      color: Colors.white.withValues(alpha: 0.3),
                       width: 1,
                     ),
                   ),
@@ -818,7 +733,7 @@ class _InventoryPageState extends State<InventoryPage> {
                       borderRadius: BorderRadius.circular(12),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withOpacity(0.1),
+                          color: Colors.black.withValues(alpha: 0.1),
                           blurRadius: 4,
                           offset: const Offset(0, 2),
                         ),
@@ -854,10 +769,10 @@ class _InventoryPageState extends State<InventoryPage> {
                 const SizedBox(width: 12),
                 Container(
                   decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.2),
+                    color: Colors.white.withValues(alpha: 0.2),
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                      color: Colors.white.withOpacity(0.3),
+                      color: Colors.white.withValues(alpha: 0.3),
                       width: 1,
                     ),
                   ),
@@ -916,7 +831,7 @@ class _InventoryPageState extends State<InventoryPage> {
                     borderRadius: BorderRadius.circular(12),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withOpacity(0.1),
+                        color: Colors.black.withValues(alpha: 0.1),
                         blurRadius: 4,
                         offset: const Offset(0, 2),
                       ),
@@ -952,10 +867,10 @@ class _InventoryPageState extends State<InventoryPage> {
               const SizedBox(width: 12),
               Container(
                 decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.2),
+                  color: Colors.white.withValues(alpha: 0.2),
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(
-                    color: Colors.white.withOpacity(0.3),
+                    color: Colors.white.withValues(alpha: 0.3),
                     width: 1,
                   ),
                 ),
@@ -1005,6 +920,361 @@ class _InventoryPageState extends State<InventoryPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       body: _buildStockTab(),
+    );
+  }
+}
+
+class StockFilterDialog extends StatefulWidget {
+  final bool initialLowStockOnly;
+  final String? initialSelectedLocation;
+  final String initialSortBy;
+  final bool initialSortAscending;
+  final List<Location> locations;
+
+  const StockFilterDialog({
+    super.key,
+    required this.initialLowStockOnly,
+    required this.initialSelectedLocation,
+    required this.initialSortBy,
+    required this.initialSortAscending,
+    required this.locations,
+  });
+
+  @override
+  State<StockFilterDialog> createState() => _StockFilterDialogState();
+}
+
+class _StockFilterDialogState extends State<StockFilterDialog> {
+  late bool _lowStockOnly;
+  late String? _selectedLocation;
+  late String _sortBy;
+  late bool _sortAscending;
+
+  @override
+  void initState() {
+    super.initState();
+    _lowStockOnly = widget.initialLowStockOnly;
+    _selectedLocation = widget.initialSelectedLocation;
+    _sortBy = widget.initialSortBy;
+    _sortAscending = widget.initialSortAscending;
+  }
+
+  void _clearAllFilters() {
+    setState(() {
+      _selectedLocation = null;
+      _lowStockOnly = false;
+      _sortBy = 'name';
+      _sortAscending = true;
+    });
+  }
+
+  void _applyFilters() {
+    Navigator.pop(context, {
+      'lowStockOnly': _lowStockOnly,
+      'selectedLocation': _selectedLocation,
+      'sortBy': _sortBy,
+      'sortAscending': _sortAscending,
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final screenWidth = MediaQuery.of(context).size.width;
+    final screenHeight = MediaQuery.of(context).size.height;
+    
+    // Responsive width: use smaller width on mobile, larger on tablets/desktop
+    final dialogWidth = screenWidth < 600 ? screenWidth * 0.9 : 
+                       screenWidth < 1000 ? 500.0 : 600.0;
+    
+    return Dialog(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Container(
+        width: dialogWidth,
+        constraints: BoxConstraints(
+          maxHeight: screenHeight * 0.8,
+          minHeight: 300,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Custom title bar
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: const Color(0xFF4DB6AC).withValues(alpha: 0.05),
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(16),
+                  topRight: Radius.circular(16),
+                ),
+                border: Border(
+                  bottom: BorderSide(
+                    color: const Color(0xFF4DB6AC).withValues(alpha: 0.2),
+                    width: 1,
+                  ),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.filter_list,
+                    color: const Color(0xFF4DB6AC),
+                    size: 24,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Filter Stock Overview',
+                      style: GoogleFonts.roboto(
+                        fontSize: screenWidth < 600 ? 16 : 18,
+                        fontWeight: FontWeight.w600,
+                        color: const Color(0xFF0D47A1),
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _clearAllFilters,
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: Text(
+                      'Clear All',
+                      style: TextStyle(
+                        color: const Color(0xFF4DB6AC),
+                        fontSize: screenWidth < 600 ? 12 : 14,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            // Content area
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Low Stock Filter
+              Container(
+                decoration: BoxDecoration(
+                  color: const Color(0xFF4DB6AC).withValues(alpha: 0.05),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: const Color(0xFF4DB6AC).withValues(alpha: 0.2),
+                  ),
+                ),
+                child: SwitchListTile(
+                  title: Text(
+                    'Show only low stock items',
+                    style: GoogleFonts.roboto(
+                      color: const Color(0xFF0D47A1),
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  value: _lowStockOnly,
+                  activeColor: const Color(0xFF4DB6AC),
+                  onChanged: (value) {
+                    setState(() {
+                      _lowStockOnly = value;
+                    });
+                  },
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                ),
+              ),
+              const SizedBox(height: 16),
+              // Location Filter
+              Text(
+                'Location Filter',
+                style: GoogleFonts.roboto(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: const Color(0xFF0D47A1),
+                ),
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                value: _selectedLocation,
+                decoration: InputDecoration(
+                  labelText: 'Filter by Location',
+                  labelStyle: TextStyle(color: const Color(0xFF4DB6AC)),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: const Color(0xFF4DB6AC).withValues(alpha: 0.3)),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: const BorderSide(color: Color(0xFF4DB6AC), width: 2),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: const Color(0xFF4DB6AC).withValues(alpha: 0.3)),
+                  ),
+                ),
+                items: [
+                  const DropdownMenuItem<String>(
+                    value: null,
+                    child: Text('All Locations'),
+                  ),
+                  ...widget.locations.map((location) => DropdownMenuItem(
+                    value: location.id,
+                    child: Text(location.name),
+                  )),
+                ],
+                onChanged: (value) {
+                  setState(() {
+                    _selectedLocation = value;
+                  });
+                },
+              ),
+              const SizedBox(height: 16),
+              // Sort Options
+              Text(
+                'Sort Options',
+                style: GoogleFonts.roboto(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: const Color(0xFF0D47A1),
+                ),
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                value: _sortBy,
+                decoration: InputDecoration(
+                  labelText: 'Sort By',
+                  labelStyle: TextStyle(color: const Color(0xFF4DB6AC)),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: const Color(0xFF4DB6AC).withValues(alpha: 0.3)),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: const BorderSide(color: Color(0xFF4DB6AC), width: 2),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: const Color(0xFF4DB6AC).withValues(alpha: 0.3)),
+                  ),
+                ),
+                items: const [
+                  DropdownMenuItem(value: 'name', child: Text('Item Name')),
+                  DropdownMenuItem(value: 'stock_level', child: Text('Stock Level')),
+                  DropdownMenuItem(value: 'created_at', child: Text('Date Created')),
+                ],
+                onChanged: (value) {
+                  setState(() {
+                    _sortBy = value!;
+                  });
+                },
+              ),
+              const SizedBox(height: 12),
+              Container(
+                decoration: BoxDecoration(
+                  color: const Color(0xFF4DB6AC).withValues(alpha: 0.05),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: const Color(0xFF4DB6AC).withValues(alpha: 0.2),
+                  ),
+                ),
+                child: SwitchListTile(
+                  title: Text(
+                    'Ascending Order',
+                    style: GoogleFonts.roboto(
+                      color: const Color(0xFF0D47A1),
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  subtitle: Text(
+                    _sortAscending ? 'A to Z, Low to High' : 'Z to A, High to Low',
+                    style: GoogleFonts.roboto(
+                      color: Colors.grey.shade600,
+                      fontSize: 12,
+                    ),
+                  ),
+                  value: _sortAscending,
+                  activeColor: const Color(0xFF4DB6AC),
+                  onChanged: (value) {
+                    setState(() {
+                      _sortAscending = value;
+                    });
+                  },
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                ),
+              ),
+            ],
+                ),
+              ),
+            ),
+            // Action buttons at the bottom
+            Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          border: Border(
+            top: BorderSide(
+              color: const Color(0xFF4DB6AC).withValues(alpha: 0.2),
+              width: 1,
+            ),
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              ),
+              child: Text(
+                'Cancel',
+                style: GoogleFonts.roboto(
+                  color: Colors.grey.shade600,
+                  fontWeight: FontWeight.w500,
+                  fontSize: screenWidth < 600 ? 13 : 14,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            ElevatedButton(
+              onPressed: _applyFilters,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF4DB6AC),
+                foregroundColor: Colors.white,
+                elevation: 2,
+                padding: EdgeInsets.symmetric(
+                  horizontal: screenWidth < 600 ? 16 : 20,
+                  vertical: 12,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.check, size: 18),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Apply Filters',
+                    style: GoogleFonts.roboto(
+                      fontWeight: FontWeight.w600,
+                      fontSize: screenWidth < 600 ? 13 : 14,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+          ],
+        ),
+      ),
     );
   }
 }

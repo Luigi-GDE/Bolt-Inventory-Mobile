@@ -7,7 +7,7 @@ import 'pages/shipments_page.dart';
 import 'pages/home_page.dart';
 import 'pages/notifications_page.dart';
 import 'pages/settings_page.dart';
-import 'pages/splash_page.dart';
+import 'widgets/auth_wrapper.dart';
 import 'models/inventory_item_detail.dart';
 import 'models/location.dart';
 import 'widgets/no_overscroll_behavior.dart';
@@ -51,7 +51,7 @@ class MyApp extends StatelessWidget {
           ),
         ),
       ),
-      home: const SplashPage(),
+      home: const AuthWrapper(),
     );
   }
 }
