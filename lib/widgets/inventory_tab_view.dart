@@ -100,7 +100,7 @@ class InventoryTabView extends StatelessWidget {
                   Expanded(
                     flex: 2,
                     child: Text(
-                      "Supplier",
+                      "Location",
                       style: GoogleFonts.roboto(
                         fontWeight: FontWeight.bold,
                         color: Theme.of(context).colorScheme.onSurface,
@@ -183,9 +183,9 @@ class InventoryTabView extends StatelessWidget {
                         Expanded(
                           flex: 2,
                           child: Text(
-                            item.supplierName ?? "No supplier",
+                            item.locationName ?? "No location",
                             style: GoogleFonts.roboto(
-                              color: item.supplierName != null
+                              color: item.locationName != null
                                   ? Colors.black87
                                   : Colors.grey.shade500,
                               fontSize: 12,

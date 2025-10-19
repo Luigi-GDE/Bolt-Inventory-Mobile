@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../models/inventory_item.dart';
 import '../models/inventory_item_detail.dart';
-import '../models/supplier.dart';
 import '../models/location.dart';
 import '../services/inventory_service.dart';
 import '../widgets/inventory_skeleton.dart';
@@ -74,17 +73,14 @@ class _InventoryPageState extends State<InventoryPage> {
   bool _isStockLoading = true;
   bool _isInitialStockLoad = true; // Track if this is the first load
   String? _stockErrorMessage;
-  bool _isStockCardView = true;
   String _stockSortBy = 'name';
   bool _stockSortAscending = true;
-  String? _selectedSupplier;
   String? _selectedLocation;
   bool _lowStockOnly = false;
   final int _stockPageSize = 20;
   bool _hasMoreStockItems = true;
 
   // Filter Data
-  List<Supplier> _suppliers = [];
   List<Location> _locations = [];
   
   // Highlighted location for QR scanner navigation
@@ -145,7 +141,6 @@ class _InventoryPageState extends State<InventoryPage> {
   Future<void> _loadInitialData() async {
     // Start background sync and data loading in parallel
     await Future.wait([
-      _fetchSuppliers(),
       _fetchLocations(),
       _fetchStockItems(),
       _syncQuantitiesInBackground(), // Sync quantities in background on app load
@@ -153,22 +148,7 @@ class _InventoryPageState extends State<InventoryPage> {
     // Don't load individual items initially - they'll be loaded when an item is selected
   }
 
-  Future<void> _fetchSuppliers() async {
-    try {
-      final suppliers = await _service.getAllSuppliers();
-      if (mounted) {
-        setState(() {
-          _suppliers = suppliers;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _stockErrorMessage = 'Failed to load suppliers: ${e.toString()}';
-        });
-      }
-    }
-  }
+
 
   Future<void> _fetchLocations() async {
     try {
@@ -240,7 +220,6 @@ class _InventoryPageState extends State<InventoryPage> {
       _filteredStockItems = _stockItems.where((item) {
         return item.itemName.toLowerCase().contains(query) ||
             item.inventoryNumber.toLowerCase().contains(query) ||
-            (item.supplierName?.toLowerCase().contains(query) ?? false) ||
             (item.locationName?.toLowerCase().contains(query) ?? false);
       }).toList();
     }
@@ -305,7 +284,6 @@ class _InventoryPageState extends State<InventoryPage> {
                 TextButton(
                   onPressed: () {
                     setState(() {
-                      _selectedSupplier = null;
                       _selectedLocation = null;
                       _lowStockOnly = false;
                       _stockSortBy = 'name';
@@ -331,32 +309,6 @@ class _InventoryPageState extends State<InventoryPage> {
                   onChanged: (value) {
                     setState(() {
                       _lowStockOnly = value;
-                    });
-                  },
-                ),
-                const SizedBox(height: 16),
-                // Supplier Filter
-                DropdownButtonFormField<String>(
-                  value: _selectedSupplier,
-                  decoration: InputDecoration(
-                    labelText: 'Filter by Supplier',
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  items: [
-                    const DropdownMenuItem<String>(
-                      value: null,
-                      child: Text('All Suppliers'),
-                    ),
-                    ..._suppliers.map((supplier) => DropdownMenuItem(
-                      value: supplier.id,
-                      child: Text(supplier.name),
-                    )),
-                  ],
-                  onChanged: (value) {
-                    setState(() {
-                      _selectedSupplier = value;
                     });
                   },
                 ),
@@ -649,133 +601,7 @@ class _InventoryPageState extends State<InventoryPage> {
     );
   }
 
-  Widget _buildStockItemRow(InventoryItem item, {bool isHighlighted = false}) {
-    final bool isPerItemTracking = item.trackingType == 'per_item';
-    
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      decoration: BoxDecoration(
-        color: isHighlighted 
-          ? const Color(0xFF4DB6AC).withValues(alpha: 0.05)
-          : Colors.white,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-          color: isHighlighted 
-            ? const Color(0xFF4DB6AC)
-            : Colors.grey.shade200,
-          width: isHighlighted ? 2 : 1,
-        ),
-      ),
-      child: ListTile(
-        // Only make tappable if it's per-item tracking
-        onTap: isPerItemTracking ? () => _navigateToIndividualItems(item) : null,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        leading: isHighlighted 
-          ? Container(
-              padding: const EdgeInsets.all(4),
-              decoration: const BoxDecoration(
-                color: Color(0xFF4DB6AC),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(Icons.location_on, color: Colors.white, size: 16),
-            )
-          : null,
-        title: Row(
-          children: [
-            Expanded(
-              flex: 3,
-              child: Text(
-                item.itemName,
-                style: GoogleFonts.roboto(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: const Color(0xFF0D47A1),
-                ),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            Expanded(
-              flex: 2,
-              child: Text(
-                item.inventoryNumber,
-                style: GoogleFonts.robotoMono(
-                  fontSize: 12,
-                  color: const Color(0xFF0D47A1).withValues(alpha: 0.7),
-                ),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            Container(
-              width: 60,
-              alignment: Alignment.center,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: item.isLowStock 
-                      ? const Color(0xFFFFA726).withValues(alpha: 0.1) 
-                      : const Color(0xFF4DB6AC).withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  '${item.quantity}',
-                  style: GoogleFonts.roboto(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: item.isLowStock 
-                        ? const Color(0xFFFFA726) 
-                        : const Color(0xFF4DB6AC),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-        subtitle: Padding(
-          padding: const EdgeInsets.only(top: 4),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  [
-                    if (item.supplierName != null) item.supplierName!,
-                    item.locationName ?? 'N/A',
-                  ].join(' • '),
-                  style: GoogleFonts.roboto(
-                    fontSize: 12,
-                    color: const Color(0xFF0D47A1).withValues(alpha: 0.6),
-                  ),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              // QR code icon for per-item tracking (bottom right)
-              if (isPerItemTracking) ...[
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.all(2),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF4DB6AC).withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: const Icon(
-                    Icons.qr_code,
-                    color: Color(0xFF4DB6AC),
-                    size: 12,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-        trailing: item.isLowStock 
-            ? const Icon(
-                Icons.warning_rounded,
-                color: Color(0xFFFFA726),
-                size: 20,
-              )
-            : null,
-      ),
-    );
-  }
+
 
   Widget _buildStockTab() {
     // Error state (only if no items and there's an error)
@@ -785,13 +611,23 @@ class _InventoryPageState extends State<InventoryPage> {
           // Search and view toggle buttons section (always shown)
           Container(
             color: const Color(0xFF4DB6AC),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            padding: const EdgeInsets.all(16),
             child: Row(
               children: [
-                // Search bar
+                // Search bar with styled filter button
                 Expanded(
-                  child: SizedBox(
-                    height: 40,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withOpacity(0.1),
+                          blurRadius: 4,
+                          offset: const Offset(0, 2),
+                        ),
+                      ],
+                    ),
                     child: TextField(
                       controller: _searchController,
                       style: const TextStyle(color: Color(0xFF0D47A1)),
@@ -802,42 +638,43 @@ class _InventoryPageState extends State<InventoryPage> {
                         filled: true,
                         fillColor: Colors.white,
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(12),
                           borderSide: BorderSide.none,
                         ),
                         enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(12),
                           borderSide: BorderSide.none,
                         ),
                         focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(12),
                           borderSide: const BorderSide(color: Colors.white, width: 2),
                         ),
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                         isDense: true,
                       ),
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                // View toggle and filter buttons
-                IconButton(
-                  onPressed: () {
-                    setState(() {
-                      _isStockCardView = !_isStockCardView;
-                    });
-                  },
-                  icon: Icon(
-                    _isStockCardView ? Icons.table_rows : Icons.grid_view,
-                    color: Colors.white,
-                    size: 24,
+                const SizedBox(width: 12),
+                // Styled filter button
+                Container(
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.2),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: Colors.white.withOpacity(0.3),
+                      width: 1,
+                    ),
                   ),
-                  tooltip: 'Toggle View',
-                ),
-                IconButton(
-                  onPressed: _showStockFilters,
-                  icon: const Icon(Icons.filter_list, color: Colors.white, size: 24),
-                  tooltip: 'Filter & Sort',
+                  child: IconButton(
+                    onPressed: _showStockFilters,
+                    icon: const Icon(
+                      Icons.sort,
+                      color: Colors.white,
+                      size: 24,
+                    ),
+                    tooltip: 'Sort & Filter',
+                  ),
                 ),
               ],
             ),
@@ -885,13 +722,23 @@ class _InventoryPageState extends State<InventoryPage> {
           // Search and view toggle buttons section (always shown)
           Container(
             color: const Color(0xFF4DB6AC),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            padding: const EdgeInsets.all(16),
             child: Row(
               children: [
                 // Search bar
                 Expanded(
-                  child: SizedBox(
-                    height: 40,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withOpacity(0.1),
+                          blurRadius: 4,
+                          offset: const Offset(0, 2),
+                        ),
+                      ],
+                    ),
                     child: TextField(
                       controller: _searchController,
                       style: const TextStyle(color: Color(0xFF0D47A1)),
@@ -902,42 +749,42 @@ class _InventoryPageState extends State<InventoryPage> {
                         filled: true,
                         fillColor: Colors.white,
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(12),
                           borderSide: BorderSide.none,
                         ),
                         enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(12),
                           borderSide: BorderSide.none,
                         ),
                         focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(12),
                           borderSide: const BorderSide(color: Colors.white, width: 2),
                         ),
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                         isDense: true,
                       ),
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                // View toggle and filter buttons
-                IconButton(
-                  onPressed: () {
-                    setState(() {
-                      _isStockCardView = !_isStockCardView;
-                    });
-                  },
-                  icon: Icon(
-                    _isStockCardView ? Icons.table_rows : Icons.grid_view,
-                    color: Colors.white,
-                    size: 24,
+                const SizedBox(width: 12),
+                Container(
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.2),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: Colors.white.withOpacity(0.3),
+                      width: 1,
+                    ),
                   ),
-                  tooltip: 'Toggle View',
-                ),
-                IconButton(
-                  onPressed: _showStockFilters,
-                  icon: const Icon(Icons.filter_list, color: Colors.white, size: 24),
-                  tooltip: 'Filter & Sort',
+                  child: IconButton(
+                    onPressed: _showStockFilters,
+                    icon: const Icon(
+                      Icons.sort,
+                      color: Colors.white,
+                      size: 24,
+                    ),
+                    tooltip: 'Sort & Filter',
+                  ),
                 ),
               ],
             ),
@@ -945,7 +792,7 @@ class _InventoryPageState extends State<InventoryPage> {
           // Skeleton loading
           Expanded(
             child: buildInventorySkeletonList(
-              isCardView: _isStockCardView,
+              isCardView: true,
               itemCount: 8,
             ),
           ),
@@ -960,13 +807,23 @@ class _InventoryPageState extends State<InventoryPage> {
           // Search and view toggle buttons section (always shown)
           Container(
             color: const Color(0xFF4DB6AC),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            padding: const EdgeInsets.all(16),
             child: Row(
               children: [
                 // Search bar
                 Expanded(
-                  child: SizedBox(
-                    height: 40,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withOpacity(0.1),
+                          blurRadius: 4,
+                          offset: const Offset(0, 2),
+                        ),
+                      ],
+                    ),
                     child: TextField(
                       controller: _searchController,
                       style: const TextStyle(color: Color(0xFF0D47A1)),
@@ -977,42 +834,42 @@ class _InventoryPageState extends State<InventoryPage> {
                         filled: true,
                         fillColor: Colors.white,
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(12),
                           borderSide: BorderSide.none,
                         ),
                         enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(12),
                           borderSide: BorderSide.none,
                         ),
                         focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(12),
                           borderSide: const BorderSide(color: Colors.white, width: 2),
                         ),
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                         isDense: true,
                       ),
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                // View toggle and filter buttons
-                IconButton(
-                  onPressed: () {
-                    setState(() {
-                      _isStockCardView = !_isStockCardView;
-                    });
-                  },
-                  icon: Icon(
-                    _isStockCardView ? Icons.table_rows : Icons.grid_view,
-                    color: Colors.white,
-                    size: 24,
+                const SizedBox(width: 12),
+                Container(
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.2),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: Colors.white.withOpacity(0.3),
+                      width: 1,
+                    ),
                   ),
-                  tooltip: 'Toggle View',
-                ),
-                IconButton(
-                  onPressed: _showStockFilters,
-                  icon: const Icon(Icons.filter_list, color: Colors.white, size: 24),
-                  tooltip: 'Filter & Sort',
+                  child: IconButton(
+                    onPressed: _showStockFilters,
+                    icon: const Icon(
+                      Icons.sort,
+                      color: Colors.white,
+                      size: 24,
+                    ),
+                    tooltip: 'Sort & Filter',
+                  ),
                 ),
               ],
             ),
@@ -1048,13 +905,23 @@ class _InventoryPageState extends State<InventoryPage> {
         // Search and view toggle buttons section
         Container(
           color: const Color(0xFF4DB6AC),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          padding: const EdgeInsets.all(16),
           child: Row(
             children: [
               // Search bar
               Expanded(
-                child: SizedBox(
-                  height: 40,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withOpacity(0.1),
+                        blurRadius: 4,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
                   child: TextField(
                     controller: _searchController,
                     style: const TextStyle(color: Color(0xFF0D47A1)),
@@ -1065,42 +932,42 @@ class _InventoryPageState extends State<InventoryPage> {
                       filled: true,
                       fillColor: Colors.white,
                       border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(12),
                         borderSide: BorderSide.none,
                       ),
                       enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(12),
                         borderSide: BorderSide.none,
                       ),
                       focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(12),
                         borderSide: const BorderSide(color: Colors.white, width: 2),
                       ),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                       isDense: true,
                     ),
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
-              // View toggle and filter buttons
-              IconButton(
-                onPressed: () {
-                  setState(() {
-                    _isStockCardView = !_isStockCardView;
-                  });
-                },
-                icon: Icon(
-                  _isStockCardView ? Icons.table_rows : Icons.grid_view,
-                  color: Colors.white,
-                  size: 24,
+              const SizedBox(width: 12),
+              Container(
+                decoration: BoxDecoration(
+                  color: Colors.white.withOpacity(0.2),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: Colors.white.withOpacity(0.3),
+                    width: 1,
+                  ),
                 ),
-                tooltip: 'Toggle View',
-              ),
-              IconButton(
-                onPressed: _showStockFilters,
-                icon: const Icon(Icons.filter_list, color: Colors.white, size: 24),
-                tooltip: 'Filter & Sort',
+                child: IconButton(
+                  onPressed: _showStockFilters,
+                  icon: const Icon(
+                    Icons.sort,
+                    color: Colors.white,
+                    size: 24,
+                  ),
+                  tooltip: 'Sort & Filter',
+                ),
               ),
             ],
           ),
@@ -1125,9 +992,7 @@ class _InventoryPageState extends State<InventoryPage> {
 
                 final item = _filteredStockItems[index];
                 final isHighlighted = _highlightedLocation != null && item.locationId == _highlightedLocation!.id;
-                return _isStockCardView 
-                    ? _buildStockItemCard(item, isHighlighted: isHighlighted)
-                    : _buildStockItemRow(item, isHighlighted: isHighlighted);
+                return _buildStockItemCard(item, isHighlighted: isHighlighted);
               },
             ),
           ),

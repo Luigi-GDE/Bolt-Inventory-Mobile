@@ -4939,27 +4939,9 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
                     ),
                     const SizedBox(height: 20),
 
-                    // Item name
-                    if (_currentShipment.itemName != null) ...[
-                      Text(
-                        'Item',
-                        style: GoogleFonts.roboto(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: Colors.grey.shade600,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        _currentShipment.itemName!,
-                        style: GoogleFonts.roboto(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w600,
-                          color: const Color(0xFF0D47A1),
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                    ],
+                    // Items section (like in shipments page)
+                    _buildShipmentItemsSection(),
+                    const SizedBox(height: 16),
 
                     // Details row
                     Row(
@@ -6633,5 +6615,176 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
         _isUpdating = false;
       });
     }
+  }
+
+  // Build shipment items section like in shipments page
+  Widget _buildShipmentItemsSection() {
+    if (_isLoadingShipmentItems) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Items',
+            style: GoogleFonts.roboto(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: Colors.grey.shade600,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.grey.shade50,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: const Row(
+              children: [
+                SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                SizedBox(width: 12),
+                Text('Loading items...'),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+
+    if (_actualShipmentItems.isEmpty) {
+      // Fallback to legacy display if items can't be loaded
+      if (_currentShipment.itemName != null) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Item',
+              style: GoogleFonts.roboto(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: Colors.grey.shade600,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              _currentShipment.itemName!,
+              style: GoogleFonts.roboto(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                color: const Color(0xFF0D47A1),
+              ),
+            ),
+          ],
+        );
+      }
+      return const SizedBox.shrink();
+    }
+
+    // Create a map similar to the shipments page for consistency
+    final Map<String, int> groupedItems = {};
+    for (final item in _actualShipmentItems) {
+      final itemName = item['itemName'] as String;
+      final quantity = item['quantity'] as int;
+      groupedItems[itemName] = quantity;
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Items',
+          style: GoogleFonts.roboto(
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            color: Colors.grey.shade600,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Container(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: Colors.grey.shade200),
+          ),
+          child: Column(
+            children: [
+              // Table header
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade50,
+                  borderRadius: const BorderRadius.only(
+                    topLeft: Radius.circular(8),
+                    topRight: Radius.circular(8),
+                  ),
+                  border: Border(
+                    bottom: BorderSide(color: Colors.grey.shade200),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Item Name',
+                        style: GoogleFonts.roboto(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.grey.shade700,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      'Quantity',
+                      style: GoogleFonts.roboto(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.grey.shade700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              // Table rows
+              ...groupedItems.entries.map((entry) {
+                final isLast = entry == groupedItems.entries.last;
+                return Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  decoration: BoxDecoration(
+                    border: isLast 
+                        ? null 
+                        : Border(bottom: BorderSide(color: Colors.grey.shade100)),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          entry.key,
+                          style: GoogleFonts.roboto(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                            color: const Color(0xFF0D47A1),
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '${entry.value}',
+                        style: GoogleFonts.roboto(
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                          color: const Color(0xFF4DB6AC),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }).toList(),
+            ],
+          ),
+        ),
+      ],
+    );
   }
 }

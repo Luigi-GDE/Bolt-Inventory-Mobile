@@ -235,8 +235,7 @@ class InventoryCard extends StatelessWidget {
             _buildDetailRow("Low Stock Alert", "${item.lowStockThreshold} units", Icons.warning_rounded),
             if (item.locationName != null)
               _buildDetailRow("Location", item.locationName!, Icons.place_rounded),
-            if (item.supplierName != null)
-              _buildDetailRow("Supplier", item.supplierName!, Icons.business_rounded),
+
             _buildDetailRow("Tracking Type", item.trackingType, Icons.visibility_rounded),
             
             const SizedBox(height: 20),

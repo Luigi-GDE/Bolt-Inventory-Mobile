@@ -75,7 +75,7 @@ class InventoryCardSkeleton extends StatelessWidget {
               ),
               const SizedBox(height: 16),
               
-              // Location and supplier info
+              // Location info
               Row(
                 children: [
                   Container(

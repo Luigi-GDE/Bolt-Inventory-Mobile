@@ -1,6 +1,5 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/inventory_item.dart';
-import '../models/supplier.dart';
 import '../models/location.dart';
 import '../models/inventory_item_detail.dart';
 import '../config/supabase_config.dart';
@@ -8,21 +7,19 @@ import '../config/supabase_config.dart';
 class InventoryService {
   final SupabaseClient _client = SupabaseConfig.client;
 
-  // Get all inventory items with suppliers and locations (for overview)
+  // Get all inventory items with locations (for overview)
   Future<List<InventoryItem>> getAllInventoryItems() async {
     try {
       final response = await _client
           .from('inventory')
           .select('''
             *,
-            suppliers(name),
             locations(name),
             inventory_items(id, status)
           ''')
           .order('created_at', ascending: false);
       
       return (response as List).map((item) {
-        final supplierName = item['suppliers']?['name'] as String?;
         final locationName = item['locations']?['name'] as String?;
         final trackingType = item['tracking_type'] as String? ?? 'location';
         
@@ -41,7 +38,6 @@ class InventoryService {
         return InventoryItem.fromJson({
           ...item,
           'quantity': displayQuantity,
-          'supplier_name': supplierName,
           'location_name': locationName,
         });
       }).toList();
@@ -61,7 +57,6 @@ class InventoryService {
           .from('inventory')
           .select('''
             *,
-            suppliers(name),
             locations(name),
             inventory_items(id, status)
           ''');
@@ -75,7 +70,6 @@ class InventoryService {
           .range(page * limit, (page + 1) * limit - 1);
       
       return (response as List).map((item) {
-        final supplierName = item['suppliers']?['name'] as String?;
         final locationName = item['locations']?['name'] as String?;
         final trackingType = item['tracking_type'] as String? ?? 'location';
         
@@ -94,7 +88,6 @@ class InventoryService {
         return InventoryItem.fromJson({
           ...item,
           'quantity': displayQuantity,
-          'supplier_name': supplierName,
           'location_name': locationName,
         });
       }).toList();
@@ -139,7 +132,6 @@ class InventoryService {
   Future<List<InventoryItem>> getFilteredInventoryItems({
     String? searchTerm,
     bool? lowStockOnly,
-    String? supplierId,
     String? locationId,
     int? page,
     int? limit,
@@ -149,7 +141,6 @@ class InventoryService {
           .from('inventory')
           .select('''
             *,
-            suppliers(name),
             locations(name),
             inventory_items(id, status)
           ''');
@@ -157,11 +148,6 @@ class InventoryService {
       // Apply search filter
       if (searchTerm != null && searchTerm.isNotEmpty) {
         query = query.or('item_name.ilike.%$searchTerm%,inventory_number.ilike.%$searchTerm%');
-      }
-
-      // Apply supplier filter
-      if (supplierId != null) {
-        query = query.eq('supplier_id', supplierId);
       }
 
       // Apply location filter
@@ -176,7 +162,6 @@ class InventoryService {
             .range(page * limit, (page + 1) * limit - 1);
         
         List<InventoryItem> items = (result as List).map((item) {
-          final supplierName = item['suppliers']?['name'] as String?;
           final locationName = item['locations']?['name'] as String?;
           final trackingType = item['tracking_type'] as String? ?? 'location';
           
@@ -195,7 +180,6 @@ class InventoryService {
           return InventoryItem.fromJson({
             ...item,
             'quantity': displayQuantity,
-            'supplier_name': supplierName,
             'location_name': locationName,
           });
         }).toList();
@@ -211,7 +195,6 @@ class InventoryService {
       final response = await query.order('created_at', ascending: false);
       
       List<InventoryItem> items = (response as List).map((item) {
-        final supplierName = item['suppliers']?['name'] as String?;
         final locationName = item['locations']?['name'] as String?;
         final trackingType = item['tracking_type'] as String? ?? 'location';
         
@@ -230,7 +213,6 @@ class InventoryService {
         return InventoryItem.fromJson({
           ...item,
           'quantity': displayQuantity,
-          'supplier_name': supplierName,
           'location_name': locationName,
         });
       }).toList();
@@ -243,20 +225,6 @@ class InventoryService {
       return items;
     } catch (e) {
       throw Exception('Failed to fetch filtered inventory items: $e');
-    }
-  }
-
-  // Get all suppliers
-  Future<List<Supplier>> getAllSuppliers() async {
-    try {
-      final response = await _client
-          .from('suppliers')
-          .select('*')
-          .order('name', ascending: true);
-      
-      return (response as List).map((supplier) => Supplier.fromJson(supplier)).toList();
-    } catch (e) {
-      throw Exception('Failed to fetch suppliers: $e');
     }
   }
 
@@ -281,14 +249,12 @@ class InventoryService {
           .from('inventory')
           .select('''
             *,
-            suppliers(name),
             locations(name),
             inventory_items(id, status)
           ''')
           .eq('id', id)
           .single();
       
-      final supplierName = response['suppliers']?['name'] as String?;
       final locationName = response['locations']?['name'] as String?;
       final trackingType = response['tracking_type'] as String? ?? 'location';
       
@@ -307,7 +273,6 @@ class InventoryService {
       return InventoryItem.fromJson({
         ...response,
         'quantity': displayQuantity,
-        'supplier_name': supplierName,
         'location_name': locationName,
       });
     } catch (e) {
@@ -324,18 +289,15 @@ class InventoryService {
           .from('inventory')
           .select('''
             *,
-            suppliers(name),
             locations(name)
           ''')
           .inFilter('item_name', itemNames);
       
       return (response as List).map((item) {
-        final supplierName = item['suppliers']?['name'] as String?;
         final locationName = item['locations']?['name'] as String?;
         
         return InventoryItem.fromJson({
           ...item,
-          'supplier_name': supplierName,
           'location_name': locationName,
         });
       }).toList();
@@ -381,17 +343,14 @@ class InventoryService {
           .eq('id', inventoryId)
           .select('''
             *,
-            suppliers(name),
             locations(name)
           ''')
           .single();
 
-      final supplierName = response['suppliers']?['name'] as String?;
       final locationName = response['locations']?['name'] as String?;
       
       return InventoryItem.fromJson({
         ...response,
-        'supplier_name': supplierName,
         'location_name': locationName,
       });
     } catch (e) {

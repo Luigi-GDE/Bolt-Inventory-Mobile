@@ -57,6 +57,7 @@ class _ShipmentsPageState extends State<ShipmentsPage> with TickerProviderStateM
 
   Future<void> _loadIncomingShipments() async {
     try {
+      if (!mounted) return;
       setState(() {
         _isIncomingLoading = true;
         _incomingErrorMessage = null;
@@ -64,7 +65,7 @@ class _ShipmentsPageState extends State<ShipmentsPage> with TickerProviderStateM
       
       final shipments = await _shipmentService.getIncomingShipments();
       debugPrint('Loaded ${shipments.length} incoming shipments');
-      
+      if (!mounted) return;
       setState(() {
         _incomingShipments = shipments;
         _isIncomingLoading = false;
@@ -73,6 +74,7 @@ class _ShipmentsPageState extends State<ShipmentsPage> with TickerProviderStateM
       _applySearchFilter();
     } catch (e) {
       debugPrint('Error loading incoming shipments: $e');
+      if (!mounted) return;
       setState(() {
         _isIncomingLoading = false;
         _incomingErrorMessage = e.toString();
@@ -82,6 +84,7 @@ class _ShipmentsPageState extends State<ShipmentsPage> with TickerProviderStateM
 
   Future<void> _loadOutgoingShipments() async {
     try {
+      if (!mounted) return;
       setState(() {
         _isOutgoingLoading = true;
         _outgoingErrorMessage = null;
@@ -89,7 +92,7 @@ class _ShipmentsPageState extends State<ShipmentsPage> with TickerProviderStateM
       
       final shipments = await _shipmentService.getOutgoingShipments();
       debugPrint('Loaded ${shipments.length} outgoing shipments');
-      
+      if (!mounted) return;
       setState(() {
         _outgoingShipments = shipments;
         _isOutgoingLoading = false;
@@ -98,6 +101,7 @@ class _ShipmentsPageState extends State<ShipmentsPage> with TickerProviderStateM
       _applySearchFilter();
     } catch (e) {
       debugPrint('Error loading outgoing shipments: $e');
+      if (!mounted) return;
       setState(() {
         _isOutgoingLoading = false;
         _outgoingErrorMessage = e.toString();
@@ -341,7 +345,7 @@ class _ShipmentsPageState extends State<ShipmentsPage> with TickerProviderStateM
                       borderRadius: BorderRadius.circular(12),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.1),
+                          color: Colors.black.withOpacity(0.1),
                           blurRadius: 4,
                           offset: const Offset(0, 2),
                         ),
@@ -364,33 +368,30 @@ class _ShipmentsPageState extends State<ShipmentsPage> with TickerProviderStateM
                     ),
                   ),
                 ),
-                
                 const SizedBox(width: 12),
-                
                 // Filter/Sort button
                 Container(
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.2),
+                    color: Colors.white.withOpacity(0.2),
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.3),
+                      color: Colors.white.withOpacity(0.3),
                       width: 1,
                     ),
                   ),
                   child: IconButton(
                     onPressed: _showSortDialog,
-                    icon: Icon(
-                      _sortByMostRecent ? Icons.arrow_downward : Icons.arrow_upward,
+                    icon: const Icon(
+                      Icons.sort,
                       color: Colors.white,
                       size: 24,
                     ),
-                    tooltip: _sortByMostRecent ? 'Sorted: Most Recent First' : 'Sorted: Oldest First',
+                    tooltip: 'Sort & Filter',
                   ),
                 ),
               ],
             ),
           ),
-
           // Tab bar
           Container(
             color: const Color(0xFF4DB6AC),
@@ -414,7 +415,6 @@ class _ShipmentsPageState extends State<ShipmentsPage> with TickerProviderStateM
               ],
             ),
           ),
-
           // Tab content
           Expanded(
             child: TabBarView(

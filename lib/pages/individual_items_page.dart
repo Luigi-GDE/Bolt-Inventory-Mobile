@@ -74,22 +74,159 @@ class _IndividualItemsPageState extends State<IndividualItemsPage> {
   final int _itemsPerPage = 20;
   String? _errorMessage;
   
-  // Selection mode variables
+  // Search and filter variables
   final TextEditingController _searchController = TextEditingController();
+  String _sortOrder = 'time_newest'; // 'serial_asc', 'serial_desc', 'time_newest', 'time_oldest'
 
   @override
   void initState() {
     super.initState();
     _fetchIndividualItems(refresh: true);
-    if (widget.isSelectionMode) {
-      _searchController.addListener(_onSearchChanged);
-    }
+    _searchController.addListener(_onSearchChanged);
+    _searchController.addListener(() => setState(() {})); // Update UI when search text changes
   }
 
   @override
   void dispose() {
     _searchController.dispose();
     super.dispose();
+  }
+
+
+
+  void _clearFilters() {
+    setState(() {
+      _searchController.clear();
+      _sortOrder = 'time_newest';
+    });
+    _fetchIndividualItems(refresh: true);
+  }
+
+  void _showSortDialog() {
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: Text(
+            'Sort Items',
+            style: GoogleFonts.roboto(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+              color: const Color(0xFF0D47A1),
+            ),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: Icon(
+                  Icons.confirmation_number,
+                  color: _sortOrder == 'serial_asc' ? const Color(0xFF4DB6AC) : Colors.grey,
+                ),
+                title: Text(
+                  'Serial Number (A-Z)',
+                  style: GoogleFonts.roboto(
+                    color: _sortOrder == 'serial_asc' ? const Color(0xFF4DB6AC) : Colors.black,
+                  ),
+                ),
+                onTap: () {
+                  setState(() {
+                    _sortOrder = 'serial_asc';
+                  });
+                  _sortItems(_filteredIndividualItems);
+                  Navigator.of(context).pop();
+                },
+              ),
+              ListTile(
+                leading: Icon(
+                  Icons.confirmation_number,
+                  color: _sortOrder == 'serial_desc' ? const Color(0xFF4DB6AC) : Colors.grey,
+                ),
+                title: Text(
+                  'Serial Number (Z-A)',
+                  style: GoogleFonts.roboto(
+                    color: _sortOrder == 'serial_desc' ? const Color(0xFF4DB6AC) : Colors.black,
+                  ),
+                ),
+                onTap: () {
+                  setState(() {
+                    _sortOrder = 'serial_desc';
+                  });
+                  _sortItems(_filteredIndividualItems);
+                  Navigator.of(context).pop();
+                },
+              ),
+              ListTile(
+                leading: Icon(
+                  Icons.access_time,
+                  color: _sortOrder == 'time_newest' ? const Color(0xFF4DB6AC) : Colors.grey,
+                ),
+                title: Text(
+                  'Time (Newest First)',
+                  style: GoogleFonts.roboto(
+                    color: _sortOrder == 'time_newest' ? const Color(0xFF4DB6AC) : Colors.black,
+                  ),
+                ),
+                onTap: () {
+                  setState(() {
+                    _sortOrder = 'time_newest';
+                  });
+                  _sortItems(_filteredIndividualItems);
+                  Navigator.of(context).pop();
+                },
+              ),
+              ListTile(
+                leading: Icon(
+                  Icons.access_time,
+                  color: _sortOrder == 'time_oldest' ? const Color(0xFF4DB6AC) : Colors.grey,
+                ),
+                title: Text(
+                  'Time (Oldest First)',
+                  style: GoogleFonts.roboto(
+                    color: _sortOrder == 'time_oldest' ? const Color(0xFF4DB6AC) : Colors.black,
+                  ),
+                ),
+                onTap: () {
+                  setState(() {
+                    _sortOrder = 'time_oldest';
+                  });
+                  _sortItems(_filteredIndividualItems);
+                  Navigator.of(context).pop();
+                },
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(
+                'Cancel',
+                style: GoogleFonts.roboto(
+                  color: Colors.grey[600],
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  void _sortItems(List<InventoryItemDetail> items) {
+    items.sort((a, b) {
+      switch (_sortOrder) {
+        case 'serial_asc':
+          return (a.serialNumber ?? '').compareTo(b.serialNumber ?? '');
+        case 'serial_desc':
+          return (b.serialNumber ?? '').compareTo(a.serialNumber ?? '');
+        case 'time_oldest':
+          return a.createdAt.compareTo(b.createdAt); // Oldest first
+        case 'time_newest':
+        default:
+          return b.createdAt.compareTo(a.createdAt); // Newest first
+      }
+    });
   }
 
   Future<void> _fetchIndividualItems({bool refresh = false}) async {
@@ -111,13 +248,17 @@ class _IndividualItemsPageState extends State<IndividualItemsPage> {
         inventoryId: widget.inventoryItem.id,
         page: _currentPage,
         limit: _itemsPerPage,
+        searchTerm: _searchController.text.trim().isEmpty ? null : _searchController.text.trim(),
         statusFilter: widget.isSelectionMode ? ItemStatus.inStock : null,
       );
 
       // Filter out already selected items in selection mode
-      final filteredItems = widget.isSelectionMode 
+      var filteredItems = widget.isSelectionMode 
           ? items.where((item) => !(widget.alreadySelectedItems?.contains(item.id) ?? false)).toList()
           : items;
+
+      // Sort items based on selected sort order
+      _sortItems(filteredItems);
 
       setState(() {
         if (refresh) {
@@ -495,18 +636,7 @@ class _IndividualItemsPageState extends State<IndividualItemsPage> {
   }
 
   void _onSearchChanged() {
-    final query = _searchController.text.toLowerCase();
-    setState(() {
-      if (query.isEmpty) {
-        _filteredIndividualItems.clear();
-        _filteredIndividualItems.addAll(_individualItems);
-      } else {
-        _filteredIndividualItems = _individualItems.where((item) =>
-          (item.serialNumber?.toLowerCase().contains(query) ?? false) ||
-          (item.qrCode?.toLowerCase().contains(query) ?? false)
-        ).toList();
-      }
-    });
+    _fetchIndividualItems(refresh: true);
   }
 
   void _selectItem(InventoryItemDetail item) {
@@ -694,25 +824,96 @@ class _IndividualItemsPageState extends State<IndividualItemsPage> {
             // Header section
             Container(
               color: const Color(0xFF4DB6AC),
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: SafeArea(
                 bottom: false,
-                child: Row(
+                child: Column(
                   children: [
-                    IconButton(
-                      onPressed: () => Navigator.pop(context),
-                      icon: const Icon(Icons.arrow_back, color: Colors.white),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        widget.inventoryItem.itemName,
-                        style: GoogleFonts.roboto(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.white,
+                    Row(
+                      children: [
+                        IconButton(
+                          onPressed: () => Navigator.pop(context),
+                          icon: const Icon(Icons.arrow_back, color: Colors.white),
                         ),
-                      ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            widget.inventoryItem.itemName,
+                            style: GoogleFonts.roboto(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    // Search bar with filter button
+                    Row(
+                      children: [
+                        // Search bar
+                        Expanded(
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(12),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.1),
+                                  blurRadius: 4,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            child: TextField(
+                              controller: _searchController,
+                              decoration: InputDecoration(
+                                hintText: 'Search by serial number or QR code...',
+                                hintStyle: GoogleFonts.roboto(color: Colors.grey.shade500),
+                                prefixIcon: Icon(Icons.search, color: Colors.grey.shade400),
+                                suffixIcon: _searchController.text.isNotEmpty
+                                    ? IconButton(
+                                        icon: Icon(Icons.clear, color: Colors.grey.shade400),
+                                        onPressed: _clearFilters,
+                                      )
+                                    : null,
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  borderSide: BorderSide.none,
+                                ),
+                                fillColor: Colors.white,
+                                filled: true,
+                                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                              ),
+                              style: GoogleFonts.roboto(fontSize: 14),
+                            ),
+                          ),
+                        ),
+                        
+                        const SizedBox(width: 12),
+                        
+                        // Sort button
+                        Container(
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.2),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.3),
+                              width: 1,
+                            ),
+                          ),
+                          child: IconButton(
+                            icon: const Icon(
+                              Icons.sort,
+                              color: Colors.white,
+                              size: 24,
+                            ),
+                            onPressed: _showSortDialog,
+                            tooltip: 'Sort items',
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -764,25 +965,96 @@ class _IndividualItemsPageState extends State<IndividualItemsPage> {
             // Header section
             Container(
               color: const Color(0xFF4DB6AC),
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: SafeArea(
                 bottom: false,
-                child: Row(
+                child: Column(
                   children: [
-                    IconButton(
-                      onPressed: () => Navigator.pop(context),
-                      icon: const Icon(Icons.arrow_back, color: Colors.white),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        widget.inventoryItem.itemName,
-                        style: GoogleFonts.roboto(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.white,
+                    Row(
+                      children: [
+                        IconButton(
+                          onPressed: () => Navigator.pop(context),
+                          icon: const Icon(Icons.arrow_back, color: Colors.white),
                         ),
-                      ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            widget.inventoryItem.itemName,
+                            style: GoogleFonts.roboto(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    // Search bar with filter button
+                    Row(
+                      children: [
+                        // Search bar
+                        Expanded(
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(12),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.1),
+                                  blurRadius: 4,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            child: TextField(
+                              controller: _searchController,
+                              decoration: InputDecoration(
+                                hintText: 'Search by serial number or QR code...',
+                                hintStyle: GoogleFonts.roboto(color: Colors.grey.shade500),
+                                prefixIcon: Icon(Icons.search, color: Colors.grey.shade400),
+                                suffixIcon: _searchController.text.isNotEmpty
+                                    ? IconButton(
+                                        icon: Icon(Icons.clear, color: Colors.grey.shade400),
+                                        onPressed: _clearFilters,
+                                      )
+                                    : null,
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  borderSide: BorderSide.none,
+                                ),
+                                fillColor: Colors.white,
+                                filled: true,
+                                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                              ),
+                              style: GoogleFonts.roboto(fontSize: 14),
+                            ),
+                          ),
+                        ),
+                        
+                        const SizedBox(width: 12),
+                        
+                        // Sort button
+                        Container(
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.2),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.3),
+                              width: 1,
+                            ),
+                          ),
+                          child: IconButton(
+                            icon: const Icon(
+                              Icons.sort,
+                              color: Colors.white,
+                              size: 24,
+                            ),
+                            onPressed: _showSortDialog,
+                            tooltip: 'Sort items',
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -802,10 +1074,24 @@ class _IndividualItemsPageState extends State<IndividualItemsPage> {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'No individual items for "${widget.inventoryItem.itemName}"',
+                      _searchController.text.isNotEmpty
+                          ? 'No items match your search criteria'
+                          : 'No individual items for "${widget.inventoryItem.itemName}"',
                       style: GoogleFonts.roboto(color: const Color(0xFF0D47A1)),
                       textAlign: TextAlign.center,
                     ),
+                    if (_searchController.text.isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      ElevatedButton.icon(
+                        onPressed: _clearFilters,
+                        icon: const Icon(Icons.clear_all),
+                        label: const Text('Clear Filters'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF4DB6AC),
+                          foregroundColor: Colors.white,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -849,27 +1135,74 @@ class _IndividualItemsPageState extends State<IndividualItemsPage> {
                       ),
                     ],
                   ),
-                  if (widget.isSelectionMode) ...[
-                    const SizedBox(height: 8),
-                    Container(
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: TextField(
-                        controller: _searchController,
-                        decoration: InputDecoration(
-                          hintText: 'Search by serial number or QR code...',
-                          hintStyle: GoogleFonts.roboto(color: Colors.grey[500]),
-                          prefixIcon: Icon(Icons.search, color: Colors.grey[500]),
-                          border: InputBorder.none,
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  const SizedBox(height: 8),
+                  // Search bar with filter button
+                  Row(
+                    children: [
+                      // Search bar
+                      Expanded(
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(12),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.1),
+                                blurRadius: 4,
+                                offset: const Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                          child: TextField(
+                            controller: _searchController,
+                            decoration: InputDecoration(
+                              hintText: 'Search by serial number or QR code...',
+                              hintStyle: GoogleFonts.roboto(color: Colors.grey.shade500),
+                              prefixIcon: Icon(Icons.search, color: Colors.grey.shade400),
+                              suffixIcon: _searchController.text.isNotEmpty
+                                  ? IconButton(
+                                      icon: Icon(Icons.clear, color: Colors.grey.shade400),
+                                      onPressed: _clearFilters,
+                                    )
+                                  : null,
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide.none,
+                              ),
+                              fillColor: Colors.white,
+                              filled: true,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                            ),
+                            style: GoogleFonts.roboto(fontSize: 14),
+                          ),
                         ),
-                        style: GoogleFonts.roboto(fontSize: 14),
                       ),
-                    ),
-                  ],
+                      
+                      const SizedBox(width: 12),
+                      
+                      // Sort button
+                      Container(
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.2),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.3),
+                            width: 1,
+                          ),
+                        ),
+                        child: IconButton(
+                          icon: const Icon(
+                            Icons.sort,
+                            color: Colors.white,
+                            size: 24,
+                          ),
+                          onPressed: _showSortDialog,
+                          tooltip: 'Sort items',
+                        ),
+                      ),
+                    ],
+                  ),
+
                 ],
               ),
             ),
