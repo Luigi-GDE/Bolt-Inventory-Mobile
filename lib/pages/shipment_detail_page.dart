@@ -1980,6 +1980,9 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
 
   // Process shipment completion - handle both bulk and individual items
   Future<void> _processShipmentCompletion() async {
+    // First, ensure all shipment items are saved to database (similar to outgoing shipments)
+    await _saveIncomingShipmentItemsToDatabase();
+    
     // Process each item type based on tracking method
     for (final itemData in _actualShipmentItems) {
       final itemName = itemData['itemName'] as String;
@@ -1993,6 +1996,108 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
         // Handle individual items
         await _processIndividualItemCompletion(itemName, totalQuantity);
       }
+    }
+  }
+
+  // Save all incoming shipment items to database before completing shipment
+  Future<void> _saveIncomingShipmentItemsToDatabase() async {
+    // Process each item type to ensure database entries exist and remove placeholders
+    for (final itemData in _actualShipmentItems) {
+      final itemName = itemData['itemName'] as String;
+      final trackingType = itemData['trackingType'] as String;
+      final totalQuantity = itemData['quantity'] as int;
+      
+      if (trackingType == 'location') {
+        // Handle bulk items - save based on processed quantity
+        await _saveIncomingBulkItemsToDatabase(itemName, totalQuantity);
+      } else {
+        // Handle individual items - remove placeholders and save selected items
+        await _saveIncomingIndividualItemsToDatabase(itemName);
+      }
+    }
+  }
+
+  // Save incoming bulk items to shipment_items table
+  Future<void> _saveIncomingBulkItemsToDatabase(String itemName, int totalQuantity) async {
+    final progress = _processingProgress[itemName];
+    if (progress == null) return;
+    
+    final processedQuantity = progress['processedQuantity'] as int;
+    if (processedQuantity <= 0) return;
+
+    // Find the inventory item for this item name
+    final inventoryItems = await _inventoryService.getInventoryItems();
+    final inventoryItem = inventoryItems.firstWhere(
+      (item) => item.itemName == itemName,
+      orElse: () => throw Exception('Inventory item not found for $itemName'),
+    );
+
+    // First, remove any existing placeholder records for this shipment and item
+    await SupabaseConfig.client
+        .from('shipment_items')
+        .delete()
+        .eq('shipment_id', _currentShipment.id)
+        .eq('item_name', itemName)
+        .isFilter('serial_number', null)
+        .isFilter('qr_code', null);
+
+    // Create shipment_items entry for bulk quantity
+    final shipmentItemData = {
+      'shipment_id': _currentShipment.id,
+      'quantity': processedQuantity,
+      'item_name': itemName,
+      'inventory_number': inventoryItem.inventoryNumber,
+      'original_inventory_id': inventoryItem.id,
+      'created_at': DateTime.now().toIso8601String(),
+    };
+
+    await SupabaseConfig.client
+        .from('shipment_items')
+        .insert(shipmentItemData);
+  }
+
+  // Save incoming individual items to shipment_items table and remove placeholders
+  Future<void> _saveIncomingIndividualItemsToDatabase(String itemName) async {
+    // Get all shipment items for this item name (locally stored items with QR codes)
+    final itemsForThisType = _shipmentItems.where((item) => 
+      item.qrCode != null || item.serialNumber != null
+    ).toList();
+
+    if (itemsForThisType.isEmpty) return;
+
+    // Find the inventory item for this item name
+    final inventoryItems = await _inventoryService.getInventoryItems();
+    final inventoryItem = inventoryItems.firstWhere(
+      (item) => item.itemName == itemName,
+      orElse: () => throw Exception('Inventory item not found for $itemName'),
+    );
+
+    // First, remove any existing placeholder records for this shipment and item
+    await SupabaseConfig.client
+        .from('shipment_items')
+        .delete()
+        .eq('shipment_id', _currentShipment.id)
+        .eq('item_name', itemName)
+        .isFilter('serial_number', null)
+        .isFilter('qr_code', null);
+
+    // Now create new records with the actual data for each individual item
+    for (final shipmentItem in itemsForThisType) {
+      // Create shipment_items entry with QR code/serial number
+      final shipmentItemData = {
+        'shipment_id': _currentShipment.id,
+        'quantity': 1,
+        'item_name': itemName,
+        'inventory_number': inventoryItem.inventoryNumber,
+        'serial_number': shipmentItem.serialNumber,
+        'qr_code': shipmentItem.qrCode,
+        'original_inventory_id': inventoryItem.id,
+        'created_at': DateTime.now().toIso8601String(),
+      };
+
+      await SupabaseConfig.client
+          .from('shipment_items')
+          .insert(shipmentItemData);
     }
   }
 
@@ -2042,34 +2147,17 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
       orElse: () => throw Exception('Inventory item not found for $itemName'),
     );
 
-    // Process each individual item - create database entries
+    // Process each individual item - create inventory_items entries only
+    // (shipment_items entries were already created in _saveIncomingShipmentItemsToDatabase)
     for (final shipmentItem in itemsForThisType) {
-      await _createShipmentItemInDatabase(shipmentItem, inventoryItem, itemName);
+      await _createInventoryItemFromShipment(shipmentItem, inventoryItem, itemName);
     }
   }
 
-  // Create shipment item and corresponding inventory item in database
-  Future<void> _createShipmentItemInDatabase(ShipmentItem shipmentItem, InventoryItem inventoryItem, String itemName) async {
+  // Create inventory item from shipment item (for incoming shipments)
+  Future<void> _createInventoryItemFromShipment(ShipmentItem shipmentItem, InventoryItem inventoryItem, String itemName) async {
     try {
-      // 1. First create the shipment_items entry
-      final shipmentItemData = {
-        'shipment_id': _currentShipment.id,
-        'quantity': 1,
-        'item_name': itemName,
-        'inventory_number': inventoryItem.inventoryNumber,
-        'serial_number': shipmentItem.serialNumber,
-        'qr_code': shipmentItem.qrCode,
-        'original_inventory_id': inventoryItem.id,
-        'created_at': DateTime.now().toIso8601String(),
-      };
-
-      final shipmentItemResponse = await SupabaseConfig.client
-          .from('shipment_items')
-          .insert(shipmentItemData)
-          .select()
-          .single();
-
-      // 2. Create corresponding inventory_items entry using the new service
+      // Create corresponding inventory_items entry using the service
       final inventoryDetailService = InventoryItemDetailService();
       final createdItem = await inventoryDetailService.createItem(
         inventoryId: inventoryItem.id,
@@ -2078,11 +2166,11 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
         status: ItemStatus.inStock,
       );
 
-      // 3. Update the local shipment item with the database ID and proper QR code
+      // Update the local shipment item with the proper QR code
       final index = _shipmentItems.indexOf(shipmentItem);
       if (index != -1) {
         _shipmentItems[index] = ShipmentItem(
-          id: shipmentItemResponse['id'] as String,
+          id: shipmentItem.id,
           shipmentId: shipmentItem.shipmentId,
           inventoryItemId: createdItem.id,
           qrCode: createdItem.qrCode, // Use the properly generated QR code
@@ -2094,7 +2182,7 @@ class _ShipmentDetailPageState extends State<ShipmentDetailPage> {
       }
 
     } catch (e) {
-      throw Exception('Failed to create database entries for item ${shipmentItem.qrCode}: $e');
+      throw Exception('Failed to create inventory item for ${shipmentItem.qrCode}: $e');
     }
   }
 

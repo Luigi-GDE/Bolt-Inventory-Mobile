@@ -19,8 +19,8 @@ class _NotificationsPageState extends State<NotificationsPage> {
   bool _isLoading = true;
   String? _errorMessage;
   
-  // Sort order: true = A-Z, false = Z-A
-  bool _sortAtoZ = true;
+  // Sort order: true = newest first, false = oldest first
+  bool _sortNewestFirst = true;
 
   @override
   void initState() {
@@ -78,10 +78,16 @@ class _NotificationsPageState extends State<NotificationsPage> {
     
     // Apply sorting
     filtered.sort((a, b) {
-      if (_sortAtoZ) {
-        return a.displayTitle.toLowerCase().compareTo(b.displayTitle.toLowerCase());
+      if (_sortNewestFirst) {
+        // Newest first - if timestamps are equal, use ID as tiebreaker
+        int dateComparison = b.createdAt.compareTo(a.createdAt);
+        if (dateComparison != 0) return dateComparison;
+        return b.id.compareTo(a.id);
       } else {
-        return b.displayTitle.toLowerCase().compareTo(a.displayTitle.toLowerCase());
+        // Oldest first - if timestamps are equal, use ID as tiebreaker
+        int dateComparison = a.createdAt.compareTo(b.createdAt);
+        if (dateComparison != 0) return dateComparison;
+        return a.id.compareTo(b.id);
       }
     });
     
@@ -108,10 +114,10 @@ class _NotificationsPageState extends State<NotificationsPage> {
               ListTile(
                 leading: Radio<bool>(
                   value: true,
-                  groupValue: _sortAtoZ,
+                  groupValue: _sortNewestFirst,
                   onChanged: (bool? value) {
                     setState(() {
-                      _sortAtoZ = value ?? true;
+                      _sortNewestFirst = value ?? true;
                     });
                     _applyFilters();
                     Navigator.of(context).pop();
@@ -119,14 +125,14 @@ class _NotificationsPageState extends State<NotificationsPage> {
                   activeColor: const Color(0xFF4DB6AC),
                 ),
                 title: Text(
-                  'A-Z',
+                  'Newest First',
                   style: GoogleFonts.roboto(
                     fontWeight: FontWeight.w500,
                     color: const Color(0xFF0D47A1),
                   ),
                 ),
                 subtitle: Text(
-                  'Sort alphabetically A to Z',
+                  'Show newest notifications first',
                   style: GoogleFonts.roboto(
                     fontSize: 12,
                     color: Colors.grey.shade600,
@@ -134,7 +140,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
                 ),
                 onTap: () {
                   setState(() {
-                    _sortAtoZ = true;
+                    _sortNewestFirst = true;
                   });
                   _applyFilters();
                   Navigator.of(context).pop();
@@ -143,10 +149,10 @@ class _NotificationsPageState extends State<NotificationsPage> {
               ListTile(
                 leading: Radio<bool>(
                   value: false,
-                  groupValue: _sortAtoZ,
+                  groupValue: _sortNewestFirst,
                   onChanged: (bool? value) {
                     setState(() {
-                      _sortAtoZ = value ?? false;
+                      _sortNewestFirst = value ?? false;
                     });
                     _applyFilters();
                     Navigator.of(context).pop();
@@ -154,14 +160,14 @@ class _NotificationsPageState extends State<NotificationsPage> {
                   activeColor: const Color(0xFF4DB6AC),
                 ),
                 title: Text(
-                  'Z-A',
+                  'Oldest First',
                   style: GoogleFonts.roboto(
                     fontWeight: FontWeight.w500,
                     color: const Color(0xFF0D47A1),
                   ),
                 ),
                 subtitle: Text(
-                  'Sort alphabetically Z to A',
+                  'Show oldest notifications first',
                   style: GoogleFonts.roboto(
                     fontSize: 12,
                     color: Colors.grey.shade600,
@@ -169,7 +175,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
                 ),
                 onTap: () {
                   setState(() {
-                    _sortAtoZ = false;
+                    _sortNewestFirst = false;
                   });
                   _applyFilters();
                   Navigator.of(context).pop();

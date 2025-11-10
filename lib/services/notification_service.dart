@@ -19,8 +19,7 @@ class NotificationService {
               item_name,
               inventory_number
             )
-          ''')
-          .order('created_at', ascending: false);
+          ''');
 
       return (response as List)
           .map((json) => Notification.fromJson(json))
